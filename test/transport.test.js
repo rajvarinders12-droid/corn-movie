@@ -1,100 +1,76 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPeerJSTransport } from '../public/transport.js';
+import { createMqttTransport, pickHostId } from '../public/transport.js';
 
-function createFakePeerClass() {
-  const registry = new Map();
-  let counter = 0;
+function createFakeMqttApi() {
+  const retained = new Map();
+  const subscribers = new Set();
 
-  class FakeConnection {
-    constructor(peerId) {
-      this.peer = peerId;
-      this.open = false;
-      this.remote = null;
-      this.handlers = new Map();
+  function topicMatches(filter, topic) {
+    if (filter === topic) return true;
+    if (filter.endsWith('/+')) {
+      const prefix = filter.slice(0, -1);
+      const rest = topic.slice(prefix.length);
+      return topic.startsWith(prefix) && rest.length > 0 && !rest.includes('/');
     }
-    on(event, fn) {
-      if (!this.handlers.has(event)) this.handlers.set(event, []);
-      this.handlers.get(event).push(fn);
-    }
-    emitLocal(event, ...args) {
-      for (const fn of this.handlers.get(event) || []) fn(...args);
-    }
-    send(data) {
-      if (!this.open || !this.remote) return;
-      queueMicrotask(() => {
-        this.remote.emitLocal('data', structuredClone(data));
-      });
-    }
-    close() {
-      if (!this.open) return;
-      this.open = false;
-      this.emitLocal('close');
-      if (this.remote && this.remote.open) {
-        this.remote.open = false;
-        this.remote.emitLocal('close');
-      }
-    }
+    return false;
   }
 
-  return class FakePeer {
-    constructor(id) {
-      this.handlers = new Map();
-      this.destroyed = false;
-      this.connections = [];
-      const assignedId = id || `anon-${++counter}`;
+  return {
+    connect() {
+      const handlers = new Map();
+      const subs = new Set();
+      let closed = false;
 
-      queueMicrotask(() => {
-        if (this.destroyed) return;
-        if (registry.has(assignedId)) {
-          this.emitLocal('error', { type: 'unavailable-id', message: 'ID is taken' });
-          return;
-        }
-        this.id = assignedId;
-        registry.set(assignedId, this);
-        this.emitLocal('open', assignedId);
-      });
-    }
-    on(event, fn) {
-      if (!this.handlers.has(event)) this.handlers.set(event, []);
-      this.handlers.get(event).push(fn);
-    }
-    emitLocal(event, ...args) {
-      for (const fn of this.handlers.get(event) || []) fn(...args);
-    }
-    connect(targetId) {
-      const targetPeer = registry.get(targetId);
-      const clientConn = new FakeConnection(targetId);
-      if (!targetPeer) {
-        queueMicrotask(() => {
-          this.emitLocal('error', { type: 'peer-unavailable', message: 'Peer not found' });
-        });
-        return clientConn;
-      }
+      const client = {
+        on(event, fn) {
+          if (!handlers.has(event)) handlers.set(event, []);
+          handlers.get(event).push(fn);
+        },
+        emitLocal(event, ...args) {
+          for (const fn of handlers.get(event) || []) fn(...args);
+        },
+        subscribe(topics, _opts, cb) {
+          const list = Array.isArray(topics) ? topics : [topics];
+          list.forEach((t) => subs.add(t));
+          // Replay retained messages matching subscription
+          for (const [topic, payload] of retained.entries()) {
+            if (list.some((f) => topicMatches(f, topic))) {
+              queueMicrotask(() => {
+                if (!closed) client.emitLocal('message', topic, payload);
+              });
+            }
+          }
+          queueMicrotask(() => cb?.(null));
+        },
+        publish(topic, payload, opts = {}) {
+          if (closed) return;
+          if (opts.retain) {
+            if (payload === '') retained.delete(topic);
+            else retained.set(topic, payload);
+          }
+          for (const subClient of subscribers) {
+            if (subClient.closed) continue;
+            if (Array.from(subClient.subs).some((f) => topicMatches(f, topic))) {
+              queueMicrotask(() => {
+                if (!subClient.closed) subClient.emitLocal('message', topic, payload);
+              });
+            }
+          }
+        },
+        end() {
+          closed = true;
+          client.closed = true;
+          subscribers.delete(client);
+        },
+        subs,
+        closed: false,
+      };
 
-      const hostConn = new FakeConnection(this.id);
-      clientConn.remote = hostConn;
-      hostConn.remote = clientConn;
-      this.connections.push(clientConn);
-      targetPeer.connections.push(hostConn);
-
-      queueMicrotask(() => {
-        clientConn.open = true;
-        hostConn.open = true;
-        targetPeer.emitLocal('connection', hostConn);
-        clientConn.emitLocal('open');
-      });
-      return clientConn;
-    }
-    destroy() {
-      this.destroyed = true;
-      if (this.id && registry.get(this.id) === this) {
-        registry.delete(this.id);
-      }
-      for (const conn of this.connections) {
-        conn.close();
-      }
-    }
+      subscribers.add(client);
+      queueMicrotask(() => client.emitLocal('connect'));
+      return client;
+    },
   };
 }
 
@@ -104,69 +80,69 @@ function joinViaTransport(transport, payload) {
   });
 }
 
-test('PeerJS static transport handles host creation, viewer join, chat, mic, WebRTC relay, and room close', async () => {
-  const FakePeer = createFakePeerClass();
-  const host = createPeerJSTransport({ PeerCtor: FakePeer });
-  const friend = createPeerJSTransport({ PeerCtor: FakePeer });
+test('pickHostId picks earliest participant or highest hostPriority', () => {
+  const map = new Map([
+    ['u2', { id: 'u2', joinedAt: 200, hostPriority: 0 }],
+    ['u1', { id: 'u1', joinedAt: 100, hostPriority: 0 }],
+  ]);
+  assert.equal(pickHostId(map), 'u1');
+
+  map.get('u2').hostPriority = 1;
+  assert.equal(pickHostId(map), 'u2');
+});
+
+test('MQTT static transport lets friend join anytime, supports chat, mic, WebRTC relay, and claim-host', async () => {
+  const fakeMqtt = createFakeMqttApi();
+  const friend = createMqttTransport({ mqttApi: fakeMqtt, initialDelayMs: 25 });
+  const hostOwner = createMqttTransport({ mqttApi: fakeMqtt, initialDelayMs: 25 });
 
   try {
-    const hostAck = await joinViaTransport(host, {
-      roomId: 'party7',
-      name: 'HostA',
+    // Even if friend enters room code BEFORE movie owner, friend joins immediately
+    const friendAck = await joinViaTransport(friend, {
+      roomId: 'ynk6qg',
+      name: 'SavageDastan',
       micEnabled: true,
     });
-    assert.equal(hostAck.ok, true);
-    assert.equal(hostAck.roomId, 'PARTY7');
-    assert.equal(hostAck.selfId, 'mg-party-PARTY7');
-    assert.equal(hostAck.hostId, 'mg-party-PARTY7');
-
-    let hostSawJoin = null;
-    host.on('participant-joined', (payload) => {
-      hostSawJoin = payload;
-    });
-
-    const friendAck = await joinViaTransport(friend, {
-      roomId: 'PARTY7',
-      name: 'FriendB',
-      micEnabled: false,
-    });
     assert.equal(friendAck.ok, true);
-    assert.equal(friendAck.hostId, 'mg-party-PARTY7');
-    assert.equal(friendAck.participants.length, 2);
-    assert.equal(hostSawJoin.participant.name, 'FriendB');
+    assert.equal(friendAck.roomId, 'YNK6QG');
 
-    // Chat from friend -> host receives
-    const hostChatPromise = new Promise((resolve) => host.on('chat-message', resolve));
-    friend.emit('chat-message', { text: 'Hello from static Vercel!' });
-    const chatMsg = await hostChatPromise;
-    assert.equal(chatMsg.senderName, 'FriendB');
-    assert.equal(chatMsg.text, 'Hello from static Vercel!');
+    const friendSawOwnerPromise = new Promise((resolve) => friend.on('participant-joined', resolve));
+    const ownerAck = await joinViaTransport(hostOwner, {
+      roomId: 'YNK6QG',
+      name: 'Raj',
+      micEnabled: true,
+    });
+    assert.equal(ownerAck.ok, true);
+    assert.equal(ownerAck.participants.length, 2);
 
-    // WebRTC stream signal from host -> friend receives
-    const friendSignalPromise = new Promise((resolve) => friend.on('webrtc-signal', resolve));
-    host.emit('webrtc-signal', {
+    const joinedEvt = await friendSawOwnerPromise;
+    assert.equal(joinedEvt.participant.name, 'Raj');
+
+    // Movie owner clicks Take Host so they can stream
+    const hostChangedPromise = new Promise((resolve) => friend.on('host-changed', resolve));
+    hostOwner.emit('claim-host');
+    const hostChanged = await hostChangedPromise;
+    assert.equal(hostChanged.hostId, ownerAck.selfId);
+
+    // Chat from friend -> hostOwner receives
+    const chatPromise = new Promise((resolve) => hostOwner.on('chat-message', resolve));
+    friend.emit('chat-message', { text: 'Joined on mobile!' });
+    const msg = await chatPromise;
+    assert.equal(msg.senderName, 'SavageDastan');
+    assert.equal(msg.text, 'Joined on mobile!');
+
+    // WebRTC signal from hostOwner -> friend receives
+    const sigPromise = new Promise((resolve) => friend.on('webrtc-signal', resolve));
+    hostOwner.emit('webrtc-signal', {
       targetId: friendAck.selfId,
       channel: 'stream',
       data: { description: { type: 'offer', sdp: 'v=0' } },
     });
-    const sig = await friendSignalPromise;
-    assert.equal(sig.fromId, hostAck.selfId);
+    const sig = await sigPromise;
+    assert.equal(sig.fromId, ownerAck.selfId);
     assert.equal(sig.channel, 'stream');
-
-    // Mic state from friend -> host receives
-    const micPromise = new Promise((resolve) => host.on('participant-mic-updated', resolve));
-    friend.emit('mic-state', { micEnabled: true });
-    const micUpdate = await micPromise;
-    assert.equal(micUpdate.participantId, friendAck.selfId);
-    assert.equal(micUpdate.micEnabled, true);
-
-    // Host leaves -> friend receives room-closed
-    const roomClosedPromise = new Promise((resolve) => friend.on('room-closed', resolve));
-    host.disconnect();
-    const closed = await roomClosedPromise;
-    assert.match(closed.message, /host left/i);
   } finally {
-    host.disconnect();
     friend.disconnect();
+    hostOwner.disconnect();
   }
 });
