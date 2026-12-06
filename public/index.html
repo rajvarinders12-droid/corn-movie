@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Movie Gang — Watch Party</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Lobby View -->
+  <main id="lobbyView" class="lobby-view">
+    <div class="lobby-card">
+      <div class="brand-badge">MOVIE GANG</div>
+      <h1>Private Watch Party</h1>
+      <p class="subtitle">
+        Stream your movie to friends with live in-movie chat, mic voice chat, and balanced audio.
+      </p>
+
+      <form id="joinForm" class="lobby-form">
+        <label class="field">
+          <span>Your Name</span>
+          <input
+            id="nameInput"
+            type="text"
+            maxlength="24"
+            placeholder="e.g. Alex"
+            required
+            autocomplete="name"
+          />
+        </label>
+
+        <label class="field">
+          <span>Room Code</span>
+          <div class="room-input-row">
+            <input
+              id="roomInput"
+              type="text"
+              maxlength="16"
+              placeholder="e.g. GANG42"
+              required
+            />
+            <button type="button" id="generateRoomBtn" class="btn btn-secondary">
+              New Code
+            </button>
+          </div>
+        </label>
+
+        <div class="mic-pref-row">
+          <label class="checkbox-pill">
+            <input id="joinMicCheckbox" type="checkbox" checked />
+            <span>Join with Mic On (recommended with headphones)</span>
+          </label>
+        </div>
+
+        <p id="lobbyError" class="error-text" hidden></p>
+
+        <button type="submit" id="joinBtn" class="btn btn-primary btn-large">
+          Join Watch Party
+        </button>
+      </form>
+
+      <div class="lobby-tips">
+        <strong>Sound tip:</strong> For movies loaded from your device, <strong>.mp4 (H.264 + AAC)</strong> or <strong>.webm</strong> gives full browser sound. Some <code>.mkv</code> files use AC3/DTS audio which plays silently in browsers.
+      </div>
+    </div>
+  </main>
+
+  <!-- Party View -->
+  <div id="partyView" class="party-view" hidden>
+    <header class="top-bar">
+      <div class="top-left">
+        <span class="logo-text">MOVIE GANG</span>
+        <div class="room-pill">
+          <span>Room: <strong id="roomCodeLabel">------</strong></span>
+          <button type="button" id="copyInviteBtn" class="btn btn-ghost btn-sm">
+            Copy Invite Link
+          </button>
+        </div>
+        <span id="roleBadge" class="role-badge">Viewer</span>
+      </div>
+
+      <div class="top-center" id="participantsBar" aria-label="Participants"></div>
+
+      <div class="top-right">
+        <button type="button" id="leaveBtn" class="btn btn-danger btn-sm">Leave</button>
+      </div>
+    </header>
+
+    <!-- Host Source Controls -->
+    <section id="hostControlsBar" class="host-bar" hidden>
+      <div class="host-bar-left">
+        <input
+          id="movieFileInput"
+          type="file"
+          accept="video/*,.mp4,.webm,.mov,.m4v,.mkv"
+          hidden
+        />
+        <button type="button" id="pickFileBtn" class="btn btn-primary btn-sm">
+          Load Movie File (Stream to Friend)
+        </button>
+        <button type="button" id="shareTabBtn" class="btn btn-secondary btn-sm">
+          Share Tab / Screen (with Audio)
+        </button>
+        <label class="quality-label" title="Target video bitrate sent to your friend">
+          <span>Quality:</span>
+          <select id="qualitySelect" class="quality-select">
+            <option value="4000000">Standard (4 Mbps)</option>
+            <option value="8000000" selected>High 1080p (8 Mbps)</option>
+            <option value="14000000">Ultra (14 Mbps)</option>
+          </select>
+        </label>
+        <button type="button" id="stopStreamBtn" class="btn btn-ghost btn-sm" hidden>
+          Stop Stream
+        </button>
+      </div>
+      <div class="host-bar-right">
+        <span id="streamInfoText" class="stream-info-text">
+          Only you need the movie file. Your friend watches live without downloading.
+        </span>
+      </div>
+    </section>
+
+    <div id="soundWarningBanner" class="warning-banner" hidden>
+      <span id="soundWarningText"></span>
+      <button type="button" id="dismissWarningBtn" class="btn btn-ghost btn-sm">Dismiss</button>
+    </div>
+
+    <!-- Main Content: Player Stage + Side Chat -->
+    <div id="mainGrid" class="main-grid">
+      <section id="playerStage" class="player-stage">
+        <video id="movieVideo" playsinline></video>
+
+        <!-- Waiting / Idle State -->
+        <div id="waitingOverlay" class="stage-overlay">
+          <div class="overlay-card">
+            <h2 id="waitingTitle">Waiting for Host</h2>
+            <p id="waitingSubtitle">
+              The host hasn't started the movie yet. Your voice chat is ready!
+            </p>
+          </div>
+        </div>
+
+        <!-- Sound Unlock Overlay (shown if browser blocked unmuted playback) -->
+        <div id="soundUnlockOverlay" class="stage-overlay" hidden>
+          <button type="button" id="unlockSoundBtn" class="btn btn-primary btn-large pulse-btn">
+            Click to Enable Movie Sound
+          </button>
+        </div>
+
+        <!-- Floating Chat Toasts (shown in fullscreen when chat is collapsed) -->
+        <div id="chatToastContainer" class="chat-toast-container" aria-live="polite"></div>
+
+        <!-- In-Stage Chat Drawer (used inside fullscreen or toggled) -->
+        <aside id="chatPanel" class="chat-panel">
+          <div class="chat-header">
+            <span>Party Chat</span>
+            <button type="button" id="closeChatBtn" class="btn btn-ghost btn-sm" title="Hide chat (C)">
+              Hide
+            </button>
+          </div>
+          <div id="chatMessages" class="chat-messages"></div>
+          <form id="chatForm" class="chat-form">
+            <input
+              id="chatInput"
+              type="text"
+              maxlength="500"
+              placeholder="Message friends..."
+              autocomplete="off"
+            />
+            <button type="submit" class="btn btn-primary btn-sm">Send</button>
+          </form>
+        </aside>
+
+        <!-- Custom Video & Audio Controls -->
+        <div id="controlsBar" class="controls-bar">
+          <div class="timeline-row">
+            <span id="currentTimeLabel" class="time-label">00:00</span>
+            <input
+              id="seekSlider"
+              type="range"
+              min="0"
+              max="100"
+              value="0"
+              step="0.25"
+              class="seek-slider"
+              aria-label="Movie timeline"
+            />
+            <span id="durationLabel" class="time-label">00:00</span>
+          </div>
+
+          <div class="controls-row">
+            <div class="controls-group">
+              <button type="button" id="playPauseBtn" class="ctrl-btn" title="Play / Pause (Space)">
+                Play
+              </button>
+              <button type="button" id="back10Btn" class="ctrl-btn" title="Back 10s">-10s</button>
+              <button type="button" id="fwd10Btn" class="ctrl-btn" title="Forward 10s">+10s</button>
+              <span id="nowPlayingLabel" class="now-playing">No video loaded</span>
+            </div>
+
+            <div class="controls-group audio-controls">
+              <div class="slider-group" title="Movie volume">
+                <button type="button" id="movieMuteBtn" class="ctrl-btn">Movie</button>
+                <input
+                  id="movieVolSlider"
+                  type="range"
+                  min="0"
+                  max="100"
+                  value="100"
+                  aria-label="Movie volume"
+                />
+              </div>
+
+              <div class="slider-group" title="Friends' voice volume">
+                <span class="slider-label">Voice</span>
+                <input
+                  id="voiceVolSlider"
+                  type="range"
+                  min="0"
+                  max="100"
+                  value="100"
+                  aria-label="Friends voice volume"
+                />
+              </div>
+
+              <button
+                type="button"
+                id="autoDuckBtn"
+                class="ctrl-btn active"
+                title="Automatically lower movie volume slightly while someone speaks"
+              >
+                Auto-Duck: On
+              </button>
+
+              <button type="button" id="micToggleBtn" class="ctrl-btn mic-btn" title="Toggle Mic (M)">
+                Mic: Off
+              </button>
+
+              <button type="button" id="chatToggleBtn" class="ctrl-btn" title="Toggle Chat (C)">
+                Chat <span id="unreadBadge" class="unread-badge" hidden>0</span>
+              </button>
+
+              <button type="button" id="fullscreenBtn" class="ctrl-btn" title="Fullscreen (F)">
+                Fullscreen
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Container for remote peers' mic <audio> elements -->
+    <div id="remoteVoiceContainer" hidden></div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
