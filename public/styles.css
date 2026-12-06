@@ -1,17 +1,29 @@
 :root {
-  --bg: #07090e;
-  --surface: rgba(18, 22, 34, 0.88);
-  --surface-solid: #121622;
-  --surface-2: rgba(30, 36, 54, 0.85);
-  --border: rgba(255, 255, 255, 0.1);
-  --border-strong: rgba(255, 255, 255, 0.18);
-  --text: #f4f6fb;
-  --muted: #9aa5be;
-  --accent: #e50914;
-  --accent-glow: rgba(229, 9, 20, 0.42);
-  --accent-hover: #ff2430;
-  --ok: #22c55e;
-  --warn: #f59e0b;
+  /* Palette: willow-at-night */
+  --c-ink: #101c29;
+  --c-navy: #0a1c3d;
+  --c-blue: #2868c6;
+  --c-sky: #91d2f4;
+  --c-lilac: #cba2ea;
+  --c-violet: #3f3381;
+  --c-indigo: #1d1f5a;
+
+  --bg: var(--c-ink);
+  --surface: rgba(16, 28, 41, 0.62);
+  --surface-solid: #14233a;
+  --surface-2: rgba(40, 104, 198, 0.16);
+  --border: rgba(145, 210, 244, 0.16);
+  --border-strong: rgba(145, 210, 244, 0.3);
+  --text: #eef5ff;
+  --muted: #9db4d6;
+  --accent: var(--c-blue);
+  --accent-rgb: 40, 104, 198;
+  --accent-glow: rgba(40, 104, 198, 0.5);
+  --accent-hover: #3b80e0;
+  --accent-grad: linear-gradient(135deg, #2868c6 0%, #5a49bd 100%);
+  --ok: #4ade80;
+  --warn: #f5b942;
+  --danger: #ff6b81;
   --radius: 14px;
 }
 
@@ -78,13 +90,13 @@ body {
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, #e50914 0%, #b90710 100%);
-  box-shadow: 0 6px 20px rgba(229, 9, 20, 0.32);
+  background: var(--accent-grad);
+  box-shadow: 0 6px 20px rgba(var(--accent-rgb), 0.32);
 }
 
 .btn-primary:hover {
-  background: linear-gradient(135deg, #ff212c 0%, #d40812 100%);
-  box-shadow: 0 8px 26px rgba(229, 9, 20, 0.48);
+  background: linear-gradient(135deg, #3b80e0 0%, #6a55d3 100%);
+  box-shadow: 0 8px 26px rgba(var(--accent-rgb), 0.48);
 }
 
 .btn-secondary {
@@ -98,14 +110,14 @@ body {
 }
 
 .btn-danger {
-  background: rgba(229, 9, 20, 0.14);
-  border-color: rgba(229, 9, 20, 0.38);
+  background: rgba(var(--accent-rgb), 0.14);
+  border-color: rgba(var(--accent-rgb), 0.38);
   color: #ff9499;
 }
 
 .btn-danger:hover {
-  background: rgba(229, 9, 20, 0.28);
-  border-color: rgba(229, 9, 20, 0.65);
+  background: rgba(var(--accent-rgb), 0.28);
+  border-color: rgba(var(--accent-rgb), 0.65);
 }
 
 .btn-sm {
@@ -134,8 +146,8 @@ input[type="text"] {
 }
 
 input[type="text"]:focus {
-  border-color: rgba(229, 9, 20, 0.7);
-  box-shadow: 0 0 0 3px rgba(229, 9, 20, 0.16);
+  border-color: rgba(var(--accent-rgb), 0.7);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.16);
 }
 
 /* ==================== Lobby ==================== */
@@ -163,7 +175,7 @@ input[type="text"]:focus {
   height: 440px;
   top: -120px;
   left: 15%;
-  background: rgba(229, 9, 20, 0.22);
+  background: rgba(var(--accent-rgb), 0.22);
 }
 
 .glow-2 {
@@ -203,7 +215,7 @@ input[type="text"]:focus {
   font-weight: 800;
   letter-spacing: 0.14em;
   color: #fff;
-  background: linear-gradient(135deg, #e50914, #b50710);
+  background: var(--accent-grad);
   padding: 5px 12px;
   border-radius: 999px;
   box-shadow: 0 4px 14px var(--accent-glow);
@@ -305,8 +317,8 @@ input[type="text"]:focus {
   margin: 0;
   padding: 9px 12px;
   border-radius: 9px;
-  background: rgba(229, 9, 20, 0.14);
-  border: 1px solid rgba(229, 9, 20, 0.35);
+  background: rgba(var(--accent-rgb), 0.14);
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
   color: #ff9499;
   font-size: 0.84rem;
   line-height: 1.4;
@@ -401,9 +413,9 @@ input[type="text"]:focus {
 }
 
 .role-badge.is-host {
-  background: rgba(229, 9, 20, 0.18);
-  border: 1px solid rgba(229, 9, 20, 0.4);
-  color: #ff999e;
+  background: rgba(var(--accent-rgb), 0.18);
+  border: 1px solid rgba(var(--accent-rgb), 0.4);
+  color: var(--c-lilac);
 }
 
 .participant-chip {
@@ -427,7 +439,7 @@ input[type="text"]:focus {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #2b3552, #1b2236);
+  background: linear-gradient(135deg, #2c5aa8, #3f3381);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -452,7 +464,7 @@ input[type="text"]:focus {
   font-size: 0.66rem;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: #ff999e;
+  color: var(--c-lilac);
   font-weight: 800;
 }
 
@@ -616,14 +628,14 @@ input[type="text"]:focus {
 .pulse-btn {
   width: auto;
   padding: 14px 28px;
-  box-shadow: 0 0 0 0 rgba(229, 9, 20, 0.75);
+  box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0.75);
   animation: pulseGlow 1.8s infinite;
 }
 
 @keyframes pulseGlow {
-  0% { box-shadow: 0 0 0 0 rgba(229, 9, 20, 0.75); }
-  70% { box-shadow: 0 0 0 18px rgba(229, 9, 20, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(229, 9, 20, 0); }
+  0% { box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0.75); }
+  70% { box-shadow: 0 0 0 18px rgba(var(--accent-rgb), 0); }
+  100% { box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0); }
 }
 
 /* ==================== Floating Controls Bar ==================== */
@@ -712,7 +724,7 @@ input[type="text"]:focus {
 }
 
 .ctrl-primary {
-  background: rgba(229, 9, 20, 0.85);
+  background: rgba(var(--accent-rgb), 0.85);
   border-color: rgba(255, 255, 255, 0.2);
 }
 
@@ -847,8 +859,8 @@ input[type="text"]:focus {
 }
 
 .chat-msg.self {
-  border-color: rgba(229, 9, 20, 0.42);
-  background: rgba(229, 9, 20, 0.12);
+  border-color: rgba(var(--accent-rgb), 0.42);
+  background: rgba(var(--accent-rgb), 0.12);
 }
 
 .chat-msg.system {
@@ -1841,7 +1853,7 @@ body.fs-lock {
   font-size: 0.95rem;
   font-weight: 800;
   letter-spacing: 0.01em;
-  background: linear-gradient(90deg, #ff4d5a, #ffb347);
+  background: linear-gradient(90deg, var(--c-sky), var(--c-lilac));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -1928,5 +1940,338 @@ body.fs-lock {
   #copyInviteBtn .btn-text,
   #leaveBtn .btn-text {
     display: none;
+  }
+}
+
+/* ======================================================================
+   THEME: willow at night. Blurred aurora + frosted glass.
+   Palette: 101C29 0A1C3D 2868C6 91D2F4 CBA2EA 3F3381 1D1F5A
+   ====================================================================== */
+
+html,
+body {
+  background:
+    radial-gradient(1200px 800px at 15% -10%, #0a1c3d 0%, transparent 60%),
+    radial-gradient(1000px 700px at 100% 110%, #1d1f5a 0%, transparent 60%),
+    var(--c-ink);
+  background-attachment: fixed;
+}
+
+/* The blurry backdrop: big soft light blobs drifting slowly behind everything */
+body::before,
+body::after {
+  content: "";
+  position: fixed;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 50%;
+  filter: blur(90px);
+  will-change: transform;
+}
+
+body::before {
+  width: 62vmax;
+  height: 62vmax;
+  top: -22vmax;
+  left: -14vmax;
+  background:
+    radial-gradient(circle at 35% 40%, rgba(40, 104, 198, 0.85), transparent 64%),
+    radial-gradient(circle at 72% 62%, rgba(145, 210, 244, 0.45), transparent 62%);
+  animation: auroraA 26s ease-in-out infinite alternate;
+}
+
+body::after {
+  width: 56vmax;
+  height: 56vmax;
+  right: -16vmax;
+  bottom: -20vmax;
+  background:
+    radial-gradient(circle at 40% 45%, rgba(203, 162, 234, 0.7), transparent 64%),
+    radial-gradient(circle at 70% 70%, rgba(63, 51, 129, 0.95), transparent 64%);
+  animation: auroraB 32s ease-in-out infinite alternate;
+}
+
+@keyframes auroraA {
+  to { transform: translate3d(8vmax, 6vmax, 0) scale(1.12); }
+}
+
+@keyframes auroraB {
+  to { transform: translate3d(-9vmax, -5vmax, 0) scale(1.1); }
+}
+
+/* Old lobby glows: recolor to the palette */
+.ambient-glow { display: none; }
+
+.lobby-view,
+.party-view {
+  background: transparent;
+}
+
+/* Frosted glass panels */
+.lobby-card,
+.top-bar,
+.host-bar,
+.chat-panel,
+.overlay-card,
+.toast,
+.reaction-bar,
+.room-pill,
+.participant-chip,
+.warning-banner {
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+}
+
+.lobby-card {
+  background: linear-gradient(160deg, rgba(20, 38, 66, 0.62), rgba(16, 28, 41, 0.55));
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 30px 80px rgba(2, 8, 24, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.top-bar,
+.host-bar {
+  background: rgba(16, 28, 41, 0.55);
+  border-bottom: 1px solid var(--border);
+}
+
+.chat-panel {
+  background: rgba(16, 28, 41, 0.5);
+  border-left: 1px solid var(--border);
+}
+
+.controls-bar {
+  background: linear-gradient(to top, rgba(10, 28, 61, 0.92) 0%, rgba(16, 28, 41, 0.7) 65%, transparent 100%);
+}
+
+.overlay-card {
+  background: rgba(16, 28, 41, 0.55);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 20px 60px rgba(2, 8, 24, 0.5);
+}
+
+/* Video stays true black so the picture is untouched; its empty state shows the aurora */
+.player-stage,
+.video-viewport {
+  background: #05080f;
+}
+
+.stage-overlay {
+  background: rgba(10, 28, 61, 0.35);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+
+/* Inputs, chips, buttons */
+input[type="text"],
+.checkbox-pill,
+.quality-label,
+.mic-device-select,
+.slider-group {
+  background: rgba(10, 28, 61, 0.55);
+  border-color: var(--border);
+}
+
+input[type="text"]:focus {
+  border-color: var(--c-sky);
+  box-shadow: 0 0 0 3px rgba(145, 210, 244, 0.22);
+}
+
+input::placeholder {
+  color: #7189ad;
+}
+
+.btn,
+.ctrl-btn {
+  border-color: var(--border);
+}
+
+.btn-secondary,
+.btn-ghost,
+.ctrl-btn {
+  background: rgba(145, 210, 244, 0.08);
+}
+
+.btn-secondary:hover,
+.btn-ghost:hover,
+.ctrl-btn:hover {
+  background: rgba(145, 210, 244, 0.18);
+  border-color: var(--border-strong);
+}
+
+.btn-primary {
+  background: var(--accent-grad);
+  box-shadow: 0 8px 26px rgba(var(--accent-rgb), 0.38);
+}
+
+.btn-primary:hover {
+  background: linear-gradient(135deg, #3b80e0 0%, #6a55d3 100%);
+}
+
+/* Brand */
+.brand-badge,
+.logo-mark {
+  background: var(--accent-grad);
+  color: #fff;
+  box-shadow: 0 0 22px rgba(var(--accent-rgb), 0.55);
+}
+
+.logo-text {
+  color: var(--c-sky);
+}
+
+.pill-tag,
+.feature-chip {
+  background: rgba(145, 210, 244, 0.08);
+  border-color: var(--border);
+  color: var(--c-sky);
+}
+
+.role-badge.is-host,
+.host-tag {
+  color: var(--c-lilac);
+}
+
+.role-badge.is-host {
+  background: rgba(203, 162, 234, 0.16);
+  border: 1px solid rgba(203, 162, 234, 0.4);
+}
+
+.participant-chip {
+  background: rgba(10, 28, 61, 0.55);
+}
+
+.avatar-circle {
+  background: linear-gradient(135deg, var(--c-blue), var(--c-violet));
+  color: #fff;
+}
+
+/* Sliders / accents that were red */
+.seek-slider,
+.slider-group input[type="range"],
+input[type="checkbox"] {
+  accent-color: var(--c-sky);
+}
+
+.unread-badge {
+  background: var(--c-lilac);
+  color: #1d1f5a;
+}
+
+.live-dot {
+  background: var(--c-sky);
+  box-shadow: 0 0 10px var(--c-sky);
+}
+
+/* Chat */
+.chat-msg {
+  background: rgba(10, 28, 61, 0.5);
+  border-color: var(--border);
+}
+
+.chat-msg.self {
+  background: rgba(var(--accent-rgb), 0.2);
+  border-color: rgba(var(--accent-rgb), 0.5);
+}
+
+.chat-msg a {
+  color: var(--c-sky);
+}
+
+.chat-sender {
+  color: var(--c-sky);
+}
+
+.chat-msg.mention {
+  background: rgba(203, 162, 234, 0.16);
+  border-color: rgba(203, 162, 234, 0.6);
+}
+
+.tagline {
+  background: linear-gradient(90deg, var(--c-sky), var(--c-lilac));
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+/* Warnings, errors and "leave" stay clearly red/amber: meaning over decoration */
+.btn-danger,
+.chat-msg.failed,
+.retry-btn {
+  --danger-rgb: 255, 107, 129;
+}
+
+.btn-danger {
+  background: rgba(255, 107, 129, 0.14);
+  border-color: rgba(255, 107, 129, 0.45);
+  color: #ffb3c0;
+}
+
+.btn-danger:hover {
+  background: rgba(255, 107, 129, 0.28);
+}
+
+/* Readability on the glass: slightly stronger text */
+.subtitle,
+.field,
+.field-hint,
+.stream-info-text {
+  color: var(--muted);
+}
+
+/* The aurora is decorative: hold still for people who ask, and keep phones cool */
+@media (prefers-reduced-motion: reduce) {
+  body::before,
+  body::after {
+    animation: none;
+  }
+}
+
+@media (max-width: 900px) {
+  body::before,
+  body::after {
+    filter: blur(60px);
+  }
+}
+
+/* Keep real content above the decorative aurora */
+.lobby-view,
+.party-view,
+#toastContainer {
+  position: relative;
+  z-index: 1;
+}
+
+.toast-container {
+  z-index: 1000;
+}
+
+/* Party view: let the aurora glow through when there's no picture yet */
+.player-stage {
+  background: transparent;
+}
+
+.video-viewport {
+  background:
+    radial-gradient(900px 600px at 25% 15%, rgba(40, 104, 198, 0.38), transparent 70%),
+    radial-gradient(800px 600px at 85% 95%, rgba(63, 51, 129, 0.55), transparent 70%),
+    radial-gradient(500px 400px at 60% 40%, rgba(203, 162, 234, 0.16), transparent 70%),
+    #0a1424;
+}
+
+/* While the waiting card is showing, the empty <video> must not paint its own black over the glow */
+.video-frame:has(#waitingOverlay:not([hidden])) #movieVideo {
+  background: transparent;
+}
+
+.chat-panel {
+  background: rgba(10, 28, 61, 0.38);
+}
+
+/* Phones: the picture frame is black only while a picture is playing */
+@media (max-width: 900px) {
+  .video-frame:has(#waitingOverlay:not([hidden])) {
+    background:
+      radial-gradient(420px 320px at 25% 10%, rgba(40, 104, 198, 0.45), transparent 70%),
+      radial-gradient(420px 320px at 90% 95%, rgba(63, 51, 129, 0.65), transparent 70%),
+      #0a1424;
   }
 }
