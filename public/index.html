@@ -4,6 +4,22 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Movie Gang — Private Watch Party</title>
+  <meta
+    name="description"
+    content="Watch movies together with friends: live 1080p streaming, voice chat, in-movie chat and emoji reactions. No downloads for friends."
+  />
+  <meta name="theme-color" content="#07090e" />
+  <meta name="color-scheme" content="dark" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Movie Gang — Private Watch Party" />
+  <meta
+    property="og:description"
+    content="You're invited to a private watch party. Join the room to watch together with live voice and chat."
+  />
+  <link
+    rel="icon"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23e50914'/%3E%3Cpath d='M25 18l22 14-22 14z' fill='white'/%3E%3C/svg%3E"
+  />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -48,6 +64,8 @@
             placeholder="e.g. Alex"
             required
             autocomplete="name"
+            autocapitalize="words"
+            enterkeyhint="next"
           />
         </label>
 
@@ -58,13 +76,22 @@
               id="roomInput"
               type="text"
               maxlength="16"
-              placeholder="e.g. GANG42"
+              placeholder="e.g. GANG42 (or paste an invite link)"
               required
+              autocapitalize="characters"
+              autocorrect="off"
+              autocomplete="off"
+              spellcheck="false"
+              enterkeyhint="go"
+              aria-describedby="roomHint"
             />
             <button type="button" id="generateRoomBtn" class="btn btn-secondary">
               New Code
             </button>
           </div>
+          <small id="roomHint" class="field-hint">
+            Friends join with the same code. Whoever has the movie file taps <strong>Take Host</strong> to stream it.
+          </small>
         </label>
 
         <label class="checkbox-pill">
@@ -72,7 +99,9 @@
           <span>Join with Mic On (best with headphones)</span>
         </label>
 
-        <p id="lobbyError" class="error-text" hidden></p>
+        <p id="inviteBanner" class="invite-banner" hidden></p>
+
+        <p id="lobbyError" class="error-text" role="alert" hidden></p>
 
         <button type="submit" id="joinBtn" class="btn btn-primary btn-large">
           Join Watch Party
@@ -101,6 +130,7 @@
           </button>
         </div>
         <span id="roleBadge" class="role-badge">Viewer</span>
+        <span id="connectionBadge" class="connection-badge" role="status" hidden></span>
         <button type="button" id="claimHostBtn" class="btn btn-ghost btn-sm" hidden>
           Take Host
         </button>
@@ -178,6 +208,10 @@
 
           <!-- Floating Chat Toasts -->
           <div id="chatToastContainer" class="chat-toast-container" aria-live="polite"></div>
+
+          <!-- Floating emoji reactions -->
+          <div id="reactionLayer" class="reaction-layer" aria-hidden="true"></div>
+          <div id="reactionBar" class="reaction-bar" role="group" aria-label="Send a reaction"></div>
 
           <!-- Custom Video & Audio Controls (Floating Glass Bar) -->
           <div id="controlsBar" class="controls-bar">
@@ -289,6 +323,11 @@
     <div id="remoteVoiceContainer" hidden></div>
   </div>
 
+  <div id="toastContainer" class="toast-container" role="status" aria-live="polite"></div>
+
+  <noscript>Movie Gang needs JavaScript enabled to run the watch party.</noscript>
+
+  <script src="./ice-config.js"></script>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

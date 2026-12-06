@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { Server } from 'socket.io';
+import { REACTION_EMOJIS } from './public/transport.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,6 +11,7 @@ const __dirname = path.dirname(__filename);
 const MAX_CHAT_HISTORY = 50;
 const MAX_CHAT_LENGTH = 500;
 const MAX_NAME_LENGTH = 24;
+const REACTION_MIN_INTERVAL_MS = 150;
 
 /**
  * Sanitize a room code into uppercase URL-safe characters.
@@ -295,6 +297,22 @@ export function createWatchPartyServer() {
 
       io.to(currentRoomId).emit('chat-message', message);
       if (typeof ack === 'function') ack({ ok: true, message });
+    });
+
+    let lastReactionAt = 0;
+    socket.on('reaction', ({ emoji } = {}) => {
+      if (!currentRoomId || !REACTION_EMOJIS.includes(emoji)) return;
+      const now = Date.now();
+      if (now - lastReactionAt < REACTION_MIN_INTERVAL_MS) return;
+      const participant = rooms.get(currentRoomId)?.participants.get(socket.id);
+      if (!participant) return;
+      lastReactionAt = now;
+
+      io.to(currentRoomId).emit('reaction', {
+        senderId: socket.id,
+        senderName: participant.name,
+        emoji,
+      });
     });
 
     socket.on('transfer-host', ({ targetId } = {}) => {

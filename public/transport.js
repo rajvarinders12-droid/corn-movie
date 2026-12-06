@@ -1,6 +1,51 @@
 const MAX_CHAT_LENGTH = 500;
 const MAX_NAME_LENGTH = 24;
 
+// Presence liveness: everyone re-publishes presence on a timer, and peers we have not
+// heard from for PRESENCE_TTL_MS are dropped locally. This stops a "ghost" (a tab that
+// died without the broker delivering its last-will) from staying host forever.
+const PRESENCE_HEARTBEAT_MS = 15000;
+const PRESENCE_TTL_MS = 75000;
+const REACTION_MIN_INTERVAL_MS = 150;
+
+/** Quick reactions shown as floating emoji over the movie. Shared with server.js. */
+export const REACTION_EMOJIS = [
+  '\u{1F44D}', // thumbs up
+  '\u{1F602}', // laughing
+  '\u{1F62E}', // wow
+  '\u2764\uFE0F', // heart
+  '\u{1F525}', // fire
+  '\u{1F44F}', // clap
+];
+
+/**
+ * STUN + TURN servers for the movie/voice RTCPeerConnections. STUN alone fails on many
+ * mobile networks (symmetric / carrier-grade NAT), so public TURN relays are included
+ * as a fallback. For production reliability host your own TURN server and set
+ * `window.MG_ICE_SERVERS = [...]` before the app loads (see public/ice-config.js).
+ */
+export const DEFAULT_ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:openrelay.metered.ca:80' },
+  {
+    urls: [
+      'turn:openrelay.metered.ca:80',
+      'turn:openrelay.metered.ca:443',
+      'turn:openrelay.metered.ca:443?transport=tcp',
+      'turns:openrelay.metered.ca:443?transport=tcp',
+    ],
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+];
+
+export function getIceServers() {
+  const custom = typeof window !== 'undefined' ? window.MG_ICE_SERVERS : null;
+  return Array.isArray(custom) && custom.length > 0 ? custom : DEFAULT_ICE_SERVERS;
+}
+
 export function normalizeRoomId(raw) {
   if (typeof raw !== 'string') return '';
   return raw
@@ -10,10 +55,51 @@ export function normalizeRoomId(raw) {
     .slice(0, 16);
 }
 
+// No 0/O/1/I/L so codes survive being read aloud or typed from a screenshot.
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+/**
+ * Cryptographically random room code like "K7QM-4XR9" (8 chars from a 31-symbol alphabet,
+ * ~8.5e11 combinations), so two parties picking a code never realistically collide and
+ * a code can't be guessed. Uses rejection sampling to avoid modulo bias.
+ */
+export function generateRoomCode() {
+  const cryptoApi = globalThis.crypto;
+  const limit = 256 - (256 % ROOM_CODE_ALPHABET.length);
+  let code = '';
+  while (code.length < 8) {
+    const bytes = new Uint8Array(16);
+    cryptoApi.getRandomValues(bytes);
+    for (const b of bytes) {
+      if (b >= limit || code.length >= 8) continue;
+      code += ROOM_CODE_ALPHABET[b % ROOM_CODE_ALPHABET.length];
+    }
+  }
+  return `${code.slice(0, 4)}-${code.slice(4)}`;
+}
+
 export function normalizeName(raw) {
   if (typeof raw !== 'string') return 'Guest';
   const cleaned = raw.trim().replace(/\s+/g, ' ').slice(0, MAX_NAME_LENGTH);
   return cleaned || 'Guest';
+}
+
+/**
+ * Accepts a bare room code OR a pasted invite link (…/?room=ABC123) and returns the
+ * normalized room code. Lets people paste whatever they were sent.
+ */
+export function parseRoomInput(raw) {
+  if (typeof raw !== 'string') return '';
+  const text = raw.trim();
+  const match = text.match(/[?&#]room=([^&#\s]+)/i);
+  if (match) {
+    try {
+      return normalizeRoomId(decodeURIComponent(match[1]));
+    } catch {
+      return normalizeRoomId(match[1]);
+    }
+  }
+  return normalizeRoomId(text);
 }
 
 function createEmitter() {
@@ -129,7 +215,13 @@ export function pickHostId(participantsMap) {
  * Runs over standard HTTPS WebSockets so mobile 4G/5G networks join rooms instantly
  * regardless of who opens the room code first.
  */
-export function createMqttTransport({ mqttApi, brokers, initialDelayMs = 450 } = {}) {
+export function createMqttTransport({
+  mqttApi,
+  brokers,
+  initialDelayMs = 450,
+  heartbeatMs = PRESENCE_HEARTBEAT_MS,
+  presenceTtlMs = PRESENCE_TTL_MS,
+} = {}) {
   const emitter = createEmitter();
   const brokerList = brokers || [
     'wss://broker.emqx.io:8084/mqtt',
@@ -140,6 +232,11 @@ export function createMqttTransport({ mqttApi, brokers, initialDelayMs = 450 } =
   let destroyed = false;
   let roomId = '';
   let baseTopic = '';
+  let connectionState = 'connecting';
+  let heartbeatTimer = null;
+  let lastReactionAt = 0;
+  /** peerId -> local time we last heard that peer's presence (retained or live) */
+  const lastSeen = new Map();
   const selfId = `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
   const state = {
@@ -187,8 +284,27 @@ export function createMqttTransport({ mqttApi, brokers, initialDelayMs = 450 } =
     });
   }
 
+  function setConnectionState(next) {
+    if (connectionState === next || destroyed) return;
+    connectionState = next;
+    emitter.trigger('connection-state', next);
+  }
+
+  /** Locally drop peers whose heartbeat stopped (ghost tabs); never touches the broker. */
+  function prunePresence() {
+    if (connectionState !== 'connected') return;
+    const now = Date.now();
+    for (const peerId of Array.from(state.participants.keys())) {
+      if (peerId === selfId) continue;
+      if (now - (lastSeen.get(peerId) || 0) > presenceTtlMs) {
+        handlePresenceMessage(peerId, '', true);
+      }
+    }
+  }
+
   function handlePresenceMessage(peerId, rawText, notifyJoinLeave) {
     if (!rawText) {
+      lastSeen.delete(peerId);
       const leaving = state.participants.get(peerId);
       if (!leaving) return;
       state.participants.delete(peerId);
@@ -227,6 +343,7 @@ export function createMqttTransport({ mqttApi, brokers, initialDelayMs = 450 } =
     }
     if (!data?.id) return;
 
+    lastSeen.set(peerId, Date.now());
     const existing = state.participants.get(peerId);
     const participant = {
       id: data.id,
@@ -359,9 +476,10 @@ export function createMqttTransport({ mqttApi, brokers, initialDelayMs = 450 } =
     }
 
     let connectedClient = null;
-    for (const brokerUrl of brokerList) {
+    for (let i = 0; i < brokerList.length; i += 1) {
+      emitter.trigger('status', i === 0 ? 'Connecting to room server...' : 'Trying backup server...');
       try {
-        connectedClient = await connectBroker(mqtt, brokerUrl);
+        connectedClient = await connectBroker(mqtt, brokerList[i]);
         break;
       } catch {
         // Try next broker
@@ -378,6 +496,20 @@ export function createMqttTransport({ mqttApi, brokers, initialDelayMs = 450 } =
 
     client = connectedClient;
     let initialReady = false;
+    emitter.trigger('status', 'Joining room...');
+    setConnectionState('connected');
+
+    // Mobile networks drop often. The broker fires our last-will (clearing our retained
+    // presence) on an unclean drop, so we MUST re-announce ourselves after reconnecting
+    // or everyone else would think we left while we are still here.
+    client.on('offline', () => setConnectionState('reconnecting'));
+    client.on('reconnect', () => setConnectionState('reconnecting'));
+    client.on('close', () => setConnectionState('reconnecting'));
+    client.on('connect', () => {
+      for (const id of state.participants.keys()) lastSeen.set(id, Date.now());
+      setConnectionState('connected');
+      if (initialReady) publishSelfPresence();
+    });
 
     client.on('message', (topic, messageBuf) => {
       if (destroyed) return;
@@ -399,6 +531,16 @@ export function createMqttTransport({ mqttApi, brokers, initialDelayMs = 450 } =
 
       if (topic === `${baseTopic}/signal/${selfId}`) {
         emitter.trigger('webrtc-signal', parsed);
+        return;
+      }
+
+      if (topic === `${baseTopic}/react`) {
+        if (parsed.senderId === selfId || !REACTION_EMOJIS.includes(parsed.emoji)) return;
+        emitter.trigger('reaction', {
+          senderId: parsed.senderId,
+          senderName: normalizeName(parsed.senderName),
+          emoji: parsed.emoji,
+        });
         return;
       }
 
@@ -428,6 +570,7 @@ export function createMqttTransport({ mqttApi, brokers, initialDelayMs = 450 } =
       [
         `${baseTopic}/presence/+`,
         `${baseTopic}/chat`,
+        `${baseTopic}/react`,
         `${baseTopic}/stream`,
         `${baseTopic}/signal/${selfId}`,
       ],
@@ -454,6 +597,12 @@ export function createMqttTransport({ mqttApi, brokers, initialDelayMs = 450 } =
           initialReady = true;
 
           publishSelfPresence();
+          if (heartbeatTimer) clearInterval(heartbeatTimer);
+          heartbeatTimer = setInterval(() => {
+            if (destroyed || !client) return;
+            if (connectionState === 'connected') publishSelfPresence();
+            prunePresence();
+          }, heartbeatMs);
 
           ack?.({
             ok: true,
@@ -584,6 +733,14 @@ export function createMqttTransport({ mqttApi, brokers, initialDelayMs = 450 } =
         emitter.trigger('chat-message', message);
         client.publish(`${baseTopic}/chat`, JSON.stringify(message), { qos: 1 });
         ack?.({ ok: true, message });
+      } else if (event === 'reaction') {
+        const now = Date.now();
+        if (now - lastReactionAt < REACTION_MIN_INTERVAL_MS) return;
+        if (!REACTION_EMOJIS.includes(payload.emoji)) return;
+        lastReactionAt = now;
+        const reaction = { senderId: selfId, senderName: state.selfName, emoji: payload.emoji };
+        emitter.trigger('reaction', reaction);
+        client.publish(`${baseTopic}/react`, JSON.stringify(reaction), { qos: 0 });
       } else if (event === 'claim-host') {
         let highestPrio = 0;
         for (const p of state.participants.values()) {
@@ -614,6 +771,10 @@ export function createMqttTransport({ mqttApi, brokers, initialDelayMs = 450 } =
     },
     disconnect() {
       destroyed = true;
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
       if (typeof window !== 'undefined') {
         window.removeEventListener('beforeunload', clearRetainedPresence);
       }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { io as createClient } from 'socket.io-client';
 import { createWatchPartyServer, normalizeName, normalizeRoomId } from '../server.js';
+import { REACTION_EMOJIS } from '../public/transport.js';
 
 function startTestServer() {
   return new Promise((resolve) => {
@@ -142,6 +143,37 @@ test('Watch party supports host, chat, mic state, WebRTC signaling, and host han
   } finally {
     host.disconnect();
     friend.disconnect();
+    await new Promise((r) => srv.server.close(r));
+  }
+});
+
+test('Reactions are broadcast to the whole room; unknown emoji are dropped', async () => {
+  const srv = await startTestServer();
+  const a = await connectClient(srv.url);
+  const b = await connectClient(srv.url);
+
+  try {
+    await joinRoom(a, { roomId: 'react1', name: 'Alice', micEnabled: false });
+    await joinRoom(b, { roomId: 'react1', name: 'Bob', micEnabled: false });
+
+    const bSees = waitForEvent(b, 'reaction');
+    const aSees = waitForEvent(a, 'reaction');
+    a.emit('reaction', { emoji: REACTION_EMOJIS[0] });
+    const got = await bSees;
+    assert.equal(got.emoji, REACTION_EMOJIS[0]);
+    assert.equal(got.senderName, 'Alice');
+    assert.equal(got.senderId, a.id);
+    await aSees; // sender also gets it so the UI has one code path
+
+    let leaked = false;
+    b.once('reaction', () => { leaked = true; });
+    await new Promise((r) => setTimeout(r, 200));
+    a.emit('reaction', { emoji: 'not-an-allowed-emoji' });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(leaked, false);
+  } finally {
+    a.disconnect();
+    b.disconnect();
     await new Promise((r) => srv.server.close(r));
   }
 });

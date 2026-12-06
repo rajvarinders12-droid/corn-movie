@@ -984,3 +984,328 @@ input[type="text"]:focus {
     display: none;
   }
 }
+
+/* ==================== Polish: toasts, status, reactions, a11y ==================== */
+
+/* Keyboard focus that is visible but never shows on mouse click */
+:where(button, input, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--accent-glow);
+}
+
+.field-hint {
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.field-hint strong {
+  color: var(--text);
+}
+
+.invite-banner {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 0.86rem;
+  color: #bbf7d0;
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid rgba(34, 197, 94, 0.32);
+}
+
+.error-text {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.34);
+}
+
+/* Join button loading state */
+.btn.is-loading {
+  position: relative;
+  cursor: progress;
+  opacity: 0.9;
+}
+
+.btn.is-loading::before {
+  content: "";
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  margin-right: 0.6em;
+  vertical-align: -0.12em;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: mgSpin 0.7s linear infinite;
+}
+
+.lobby-form.is-joining input[type="text"],
+.lobby-form.is-joining .checkbox-pill,
+.lobby-form.is-joining #generateRoomBtn {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+@keyframes mgSpin {
+  to { transform: rotate(360deg); }
+}
+
+.overlay-spinner {
+  width: 30px;
+  height: 30px;
+  margin: 0 auto 12px;
+  border: 3px solid rgba(255, 255, 255, 0.18);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: mgSpin 0.8s linear infinite;
+}
+
+/* Connection badge */
+.connection-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+
+.connection-badge::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.connection-badge.is-online {
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.32);
+}
+
+.connection-badge.is-reconnecting {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.connection-badge.is-reconnecting::before {
+  animation: mgPulse 1s ease-in-out infinite;
+}
+
+.connection-badge.is-offline {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+@keyframes mgPulse {
+  50% { opacity: 0.25; }
+}
+
+/* App toasts */
+.toast-container {
+  position: fixed;
+  top: max(14px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: min(92vw, 420px);
+  pointer-events: none;
+  z-index: 1000;
+}
+
+.toast {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+  background: rgba(14, 18, 29, 0.94);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(12px);
+  animation: toastIn 0.2s ease;
+}
+
+.toast.is-leaving {
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.toast-success { border-color: rgba(34, 197, 94, 0.5); }
+.toast-warn { border-color: rgba(245, 158, 11, 0.55); }
+.toast-error { border-color: rgba(239, 68, 68, 0.6); }
+
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Reactions */
+.reaction-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.floating-reaction {
+  position: absolute;
+  bottom: 70px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 2.2rem;
+  line-height: 1;
+  will-change: transform, opacity;
+  animation: reactionFloat 2.6s ease-out forwards;
+}
+
+.floating-reaction small {
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+@keyframes reactionFloat {
+  0% { opacity: 0; transform: translateY(0) scale(0.6); }
+  12% { opacity: 1; transform: translateY(-20px) scale(1.15); }
+  100% { opacity: 0; transform: translateY(-260px) translateX(var(--drift, 0px)) scale(1); }
+}
+
+.reaction-bar {
+  position: absolute;
+  right: 12px;
+  bottom: 118px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 999px;
+  background: rgba(10, 13, 22, 0.66);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(10px);
+  z-index: 7;
+  transition: opacity 0.24s ease;
+}
+
+.reaction-btn {
+  width: 38px;
+  height: 38px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+
+.reaction-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  transform: scale(1.15);
+}
+
+.reaction-btn:active {
+  transform: scale(0.9);
+}
+
+.player-stage.controls-idle .reaction-bar {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Mobile: use dynamic viewport height so the browser URL bar never hides the controls */
+@supports (height: 100dvh) {
+  .party-view {
+    height: 100dvh;
+  }
+}
+
+@media (max-width: 900px) {
+  /* Reactions go along the TOP of the video on phones so they never cover the
+     centered status card or the bottom controls. */
+  .reaction-bar {
+    flex-direction: row;
+    top: 10px;
+    bottom: auto;
+    right: 50%;
+    transform: translateX(50%);
+  }
+  .reaction-btn {
+    width: 34px;
+    height: 34px;
+    font-size: 1.1rem;
+  }
+  .btn {
+    min-height: 38px;
+  }
+  /* Give the video room: drop the long hint line and tighten the control buttons */
+  .stream-info-text {
+    display: none;
+  }
+  /* Keep the status card inside the free band between the reactions and the controls */
+  .stage-overlay {
+    padding: 64px 12px 140px;
+  }
+  .overlay-icon {
+    display: none;
+  }
+  .overlay-card {
+    padding: 14px 16px;
+  }
+  .overlay-card h2 {
+    font-size: 1.05rem;
+  }
+  .overlay-card p {
+    font-size: 0.8rem;
+  }
+  .ctrl-btn {
+    padding: 5px 8px;
+    font-size: 0.74rem;
+  }
+  .controls-row,
+  .controls-group,
+  .audio-controls {
+    gap: 6px;
+  }
+  .lobby-view {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .floating-reaction {
+    display: none;
+  }
+}
