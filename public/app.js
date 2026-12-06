@@ -17,6 +17,7 @@ import {
   VOICE_MAX_BITRATE_BPS,
 } from './voice-utils.js';
 import { linkify, mentionsName, shouldGroup, typingLabel } from './chat-utils.js';
+import { createIcon, setIcon } from './icons.js';
 import { fetchRemoteIceServers, hasRelayServer, mergeIceServers, probeRelay } from './network-utils.js';
 
 const lobbyView = document.getElementById('lobbyView');
@@ -460,7 +461,12 @@ function applyEffectiveMovieVolume() {
     }
   }
 
-  movieMuteBtn.textContent = state.movieMuted || state.movieVolume === 0 ? 'Muted' : 'Movie';
+  const muted = state.movieMuted || state.movieVolume === 0;
+  if (movieMuteBtn.dataset.icon !== (muted ? 'volumeOff' : 'volume')) {
+    setIcon(movieMuteBtn, muted ? 'volumeOff' : 'volume', muted ? 'Movie muted' : 'Movie sound', {
+      title: muted ? 'Movie muted (click to unmute)' : 'Movie volume (click to mute)',
+    });
+  }
 }
 
 function applyVoiceVolume() {
@@ -702,9 +708,10 @@ function playChatBlip() {
 }
 
 function updateChatSoundBtn() {
-  chatSoundBtn.textContent = state.chatSound ? 'Sound: On' : 'Sound: Off';
+  setIcon(chatSoundBtn, state.chatSound ? 'bell' : 'bellOff', state.chatSound ? 'Sound: On' : 'Sound: Off', {
+    title: state.chatSound ? 'New-message sound is on' : 'New-message sound is off',
+  });
   chatSoundBtn.setAttribute('aria-pressed', String(state.chatSound));
-  chatSoundBtn.title = state.chatSound ? 'New-message sound is on' : 'New-message sound is off';
 }
 
 function scrollChatToBottom() {
@@ -1107,8 +1114,9 @@ navigator.mediaDevices?.addEventListener?.('devicechange', () => {
 });
 
 function updateMicButtonUI() {
-  if (pttHeld) micToggleBtn.textContent = 'Talking (V)';
-  else micToggleBtn.textContent = state.micEnabled ? 'Mic: On' : 'Mic: Off';
+  const micTitle = 'Toggle mic (M), or hold V to talk';
+  if (pttHeld) setIcon(micToggleBtn, 'mic', 'Talking (V)', { title: micTitle });
+  else setIcon(micToggleBtn, state.micEnabled ? 'mic' : 'micOff', state.micEnabled ? 'Mic: On' : 'Mic: Off', { title: micTitle });
   micToggleBtn.classList.toggle('mic-on', state.micEnabled);
   micToggleBtn.classList.toggle('mic-off', !state.micEnabled);
   micToggleBtn.classList.toggle('ptt-active', pttHeld);
@@ -1632,7 +1640,7 @@ function stopHostStream({ notify = true } = {}) {
   currentTimeLabel.textContent = '00:00';
   durationLabel.textContent = '00:00';
   seekSlider.value = '0';
-  playPauseBtn.textContent = 'Play';
+  setPlayIcon('play');
 
   closeAllStreamPeers();
   updateRoleUI();
@@ -1730,7 +1738,7 @@ async function startHostMovieFile(file) {
   seekSlider.max = String(movieVideo.duration || 100);
 
   await movieVideo.play().catch(() => {});
-  playPauseBtn.textContent = movieVideo.paused ? 'Play' : 'Pause';
+  setPlayIcon(movieVideo.paused ? 'play' : 'pause');
 
   broadcastHostStreamToAllViewers();
   emitPlaybackSync(true);
@@ -2153,11 +2161,11 @@ function applyViewerMediaState(mediaState) {
     durationLabel.textContent = formatTime(mediaState.duration);
     seekSlider.max = String(mediaState.duration);
     seekSlider.value = String(mediaState.currentTime);
-    playPauseBtn.textContent = mediaState.paused ? 'Paused' : 'Playing';
+    setPlayIcon(mediaState.paused ? 'paused' : 'playing');
   } else {
     currentTimeLabel.textContent = 'LIVE';
     durationLabel.textContent = 'LIVE';
-    playPauseBtn.textContent = 'Live';
+    setPlayIcon('live');
   }
 }
 
@@ -2201,6 +2209,58 @@ function leaveParty() {
   exitFullscreen();
 }
 
+/* ==================== Icons on controls ==================== */
+
+function setPlayIcon(kind) {
+  const map = {
+    play: ['play', 'Play', 'Play (Space or K)'],
+    pause: ['pause', 'Pause', 'Pause (Space or K)'],
+    playing: ['play', 'Playing', 'The host is playing the movie'],
+    paused: ['pause', 'Paused', 'The host paused the movie'],
+    live: ['live', 'Live', 'Live stream from the host'],
+  };
+  const [icon, label, title] = map[kind] || map.play;
+  setIcon(playPauseBtn, icon, label, { title });
+}
+
+function updateAutoDuckBtn() {
+  setIcon(autoDuckBtn, 'duck', state.autoDuck ? 'Auto-Duck: On' : 'Auto-Duck: Off', {
+    title: state.autoDuck
+      ? 'Auto-duck ON: movie gets quieter while someone talks (click to turn off)'
+      : 'Auto-duck OFF: movie volume stays the same while people talk (click to turn on)',
+  });
+}
+
+function updateFitBtn(isCover) {
+  setIcon(fitModeBtn, isCover ? 'fitCover' : 'fitContain', isCover ? 'Fit: Zoom' : 'Fit: Full', {
+    title: isCover ? 'Zoomed to fill the screen (click to show the whole picture)' : 'Whole picture shown (click to zoom and fill)',
+  });
+}
+
+function decorateControls() {
+  setPlayIcon('play');
+  setIcon(back10Btn, 'back10', 'Back 10 seconds', { title: 'Back 10s (← or J)' });
+  setIcon(fwd10Btn, 'fwd10', 'Forward 10 seconds', { title: 'Forward 10s (→ or L)' });
+  setIcon(chatToggleBtn, 'chat', 'Chat', { title: 'Show / hide chat (C)' });
+  setIcon(fullscreenBtn, 'fullscreen', 'Fullscreen', { title: 'Fullscreen (F)' });
+  setIcon(closeChatBtn, 'close', 'Hide chat', { title: 'Hide chat (C)' });
+  setIcon(leaveBtn, 'leave', 'Leave party', { text: 'Leave' });
+  setIcon(claimHostBtn, 'crown', 'Take Host', { text: 'Take Host', title: 'Take host controls (you have the movie file)' });
+  setIcon(pickFileBtn, 'film', 'Stream Video File', { text: 'Stream Video File' });
+  setIcon(shareTabBtn, 'monitor', 'Share Screen / Tab (Audio)', { text: 'Share Screen / Tab' });
+  setIcon(stopStreamBtn, 'stop', 'Stop Stream', { text: 'Stop' });
+  setIcon(copyInviteBtn, canNativeShare ? 'share' : 'link', canNativeShare ? 'Share Invite' : 'Copy Invite', { text: 'Invite' });
+  const voiceLabel = document.querySelector('.slider-group .slider-label');
+  if (voiceLabel) {
+    voiceLabel.replaceChildren(createIcon('headphones'));
+    voiceLabel.title = "Friends' voice volume";
+  }
+  updateAutoDuckBtn();
+  updateFitBtn(videoViewport.classList.contains('fit-cover'));
+  updateMicButtonUI();
+  applyEffectiveMovieVolume();
+}
+
 /* ==================== Event Listeners ==================== */
 
 // "Start a New Party": the room code is generated for you, nothing to type
@@ -2225,7 +2285,7 @@ roomInput.addEventListener('keydown', (e) => {
 joinForm.addEventListener('submit', joinParty);
 
 const canNativeShare = typeof navigator.share === 'function' && window.matchMedia('(pointer: coarse)').matches;
-if (canNativeShare) copyInviteBtn.textContent = 'Share Invite';
+setIcon(copyInviteBtn, canNativeShare ? 'share' : 'link', canNativeShare ? 'Share Invite' : 'Copy Invite', { text: 'Invite' });
 
 copyInviteBtn.addEventListener('click', async () => {
   const url = new URL(window.location.href);
@@ -2334,14 +2394,14 @@ copyFfmpegBtn.addEventListener('click', async () => {
 
 movieVideo.addEventListener('play', () => {
   if (isHost() && state.sourceMode === 'file') {
-    playPauseBtn.textContent = 'Pause';
+    setPlayIcon('pause');
     emitPlaybackSync(false);
   }
 });
 
 movieVideo.addEventListener('pause', () => {
   if (isHost() && state.sourceMode === 'file') {
-    playPauseBtn.textContent = 'Play';
+    setPlayIcon('play');
     emitPlaybackSync(false);
   }
 });
@@ -2402,7 +2462,7 @@ voiceVolSlider.addEventListener('input', () => {
 autoDuckBtn.addEventListener('click', () => {
   state.autoDuck = !state.autoDuck;
   autoDuckBtn.classList.toggle('active', state.autoDuck);
-  autoDuckBtn.textContent = state.autoDuck ? 'Auto-Duck: On' : 'Auto-Duck: Off';
+  updateAutoDuckBtn();
   autoDuckBtn.setAttribute('aria-pressed', String(state.autoDuck));
   applyEffectiveMovieVolume();
   savePrefs();
@@ -2416,7 +2476,7 @@ micToggleBtn.addEventListener('click', () => {
 
 fitModeBtn.addEventListener('click', () => {
   const isCover = videoViewport.classList.toggle('fit-cover');
-  fitModeBtn.textContent = isCover ? 'Fit: Zoom' : 'Fit: Full';
+  updateFitBtn(isCover);
 });
 
 // Chat
@@ -2459,7 +2519,9 @@ function syncFullscreenUI() {
   const active = isFullscreenActive();
   playerStage.classList.toggle('is-fs', active);
   document.body.classList.toggle('fs-lock', active);
-  fullscreenBtn.textContent = active ? 'Exit Full' : 'Fullscreen';
+  setIcon(fullscreenBtn, active ? 'fullscreenExit' : 'fullscreen', active ? 'Exit Full' : 'Fullscreen', {
+    title: active ? 'Exit fullscreen (F)' : 'Fullscreen (F)',
+  });
 
   if (active) {
     // On a phone the chat panel would cover the picture: tuck it away, bring it back on exit
@@ -2618,6 +2680,8 @@ if (!navigator.mediaDevices?.getDisplayMedia) {
 
 buildReactionBar();
 
+decorateControls();
+
 // Restore saved preferences
 const prefs = loadPrefs();
 if (typeof prefs.name === 'string') nameInput.value = prefs.name;
@@ -2633,7 +2697,7 @@ if (Number.isFinite(prefs.voiceVolume)) {
 if (typeof prefs.autoDuck === 'boolean') {
   state.autoDuck = prefs.autoDuck;
   autoDuckBtn.classList.toggle('active', state.autoDuck);
-  autoDuckBtn.textContent = state.autoDuck ? 'Auto-Duck: On' : 'Auto-Duck: Off';
+  updateAutoDuckBtn();
 }
 if (typeof prefs.micDeviceId === 'string') state.micDeviceId = prefs.micDeviceId;
 if (typeof prefs.chatSound === 'boolean') state.chatSound = prefs.chatSound;

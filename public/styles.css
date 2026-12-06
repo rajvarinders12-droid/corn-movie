@@ -1846,3 +1846,87 @@ body.fs-lock {
   background-clip: text;
   color: transparent;
 }
+
+/* ==================== Icon buttons ==================== */
+.btn.has-icon,
+.ctrl-btn.has-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.has-icon .icon {
+  width: 1.15em;
+  height: 1.15em;
+  flex-shrink: 0;
+}
+
+.ctrl-btn.icon-only {
+  position: relative;
+  width: 38px;
+  height: 36px;
+  padding: 0;
+}
+
+.ctrl-btn.icon-only .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.ctrl-btn.ctrl-inline.icon-only {
+  width: 32px;
+  height: 30px;
+}
+
+#closeChatBtn.icon-only,
+#chatSoundBtn.icon-only {
+  width: 34px;
+  height: 32px;
+  padding: 0;
+}
+
+#closeChatBtn .icon,
+#chatSoundBtn .icon {
+  width: 18px;
+  height: 18px;
+}
+
+/* Unread count sits on the chat icon like a notification dot */
+#chatToggleBtn .unread-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  margin: 0;
+  min-width: 18px;
+  text-align: center;
+}
+
+.slider-label .icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+
+.ctrl-btn.icon-only:hover .icon {
+  transform: scale(1.08);
+}
+
+.has-icon .icon {
+  transition: transform 0.12s ease;
+}
+
+@media (max-width: 900px) {
+  .ctrl-btn.icon-only {
+    width: 40px;
+    height: 38px;
+  }
+}
+
+@media (max-width: 420px) {
+  /* Tight phones: icons speak for themselves in the top bar */
+  #copyInviteBtn .btn-text,
+  #leaveBtn .btn-text {
+    display: none;
+  }
+}
