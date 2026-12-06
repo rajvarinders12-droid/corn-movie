@@ -13,6 +13,7 @@ const joinBtn = document.getElementById('joinBtn');
 const roomCodeLabel = document.getElementById('roomCodeLabel');
 const copyInviteBtn = document.getElementById('copyInviteBtn');
 const roleBadge = document.getElementById('roleBadge');
+const claimHostBtn = document.getElementById('claimHostBtn');
 const participantsBar = document.getElementById('participantsBar');
 const leaveBtn = document.getElementById('leaveBtn');
 
@@ -29,6 +30,7 @@ const soundWarningText = document.getElementById('soundWarningText');
 const dismissWarningBtn = document.getElementById('dismissWarningBtn');
 
 const playerStage = document.getElementById('playerStage');
+const videoViewport = document.querySelector('.video-viewport');
 const movieVideo = document.getElementById('movieVideo');
 const waitingOverlay = document.getElementById('waitingOverlay');
 const waitingTitle = document.getElementById('waitingTitle');
@@ -57,6 +59,7 @@ const movieVolSlider = document.getElementById('movieVolSlider');
 const voiceVolSlider = document.getElementById('voiceVolSlider');
 const autoDuckBtn = document.getElementById('autoDuckBtn');
 const micToggleBtn = document.getElementById('micToggleBtn');
+const fitModeBtn = document.getElementById('fitModeBtn');
 const chatToggleBtn = document.getElementById('chatToggleBtn');
 const fullscreenBtn = document.getElementById('fullscreenBtn');
 const remoteVoiceContainer = document.getElementById('remoteVoiceContainer');
@@ -70,6 +73,22 @@ const state = {
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:openrelay.metered.ca:80' },
+    {
+      urls: 'turn:openrelay.metered.ca:80',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
   ],
   participants: new Map(),
 
@@ -268,6 +287,11 @@ function renderParticipants() {
     const chip = document.createElement('div');
     chip.className = `participant-chip${p.speaking ? ' speaking' : ''}`;
 
+    const avatar = document.createElement('span');
+    avatar.className = 'avatar-circle';
+    avatar.textContent = (p.name || '?').trim().charAt(0).toUpperCase();
+    chip.appendChild(avatar);
+
     const dot = document.createElement('span');
     dot.className = `mic-dot${p.micEnabled ? ' on' : ''}`;
     chip.appendChild(dot);
@@ -304,6 +328,7 @@ function updateRoleUI() {
   roleBadge.textContent = host ? 'Host' : 'Viewer';
   roleBadge.classList.toggle('is-host', host);
   hostControlsBar.hidden = !host;
+  claimHostBtn.hidden = host || state.socket?.mode !== 'mqtt' || state.streamActive;
 
   playPauseBtn.disabled = !host || state.sourceMode === 'tab';
   back10Btn.disabled = !host || state.sourceMode !== 'file';
@@ -313,11 +338,11 @@ function updateRoleUI() {
   if (host) {
     waitingTitle.textContent = 'Ready to Stream';
     waitingSubtitle.textContent =
-      'Click "Load Movie File" (MP4/WebM) or "Share Browser Tab (with Audio)" above to start watching together.';
+      'Click "Stream Video File" (MP4/WebM) or "Share Screen / Tab (Audio)" above to start watching together.';
   } else {
     waitingTitle.textContent = 'Waiting for Host';
     waitingSubtitle.textContent =
-      "The host hasn't started the movie yet. Your voice chat and text chat are ready!";
+      "The host hasn't started the movie yet. If you have the movie file, click \"Take Host\" at the top.";
   }
 
   updateWaitingVisibility();
@@ -1300,6 +1325,9 @@ copyInviteBtn.addEventListener('click', async () => {
 });
 
 leaveBtn.addEventListener('click', leaveParty);
+claimHostBtn.addEventListener('click', () => {
+  state.socket?.emit('claim-host');
+});
 dismissWarningBtn.addEventListener('click', hideWarning);
 
 pickFileBtn.addEventListener('click', () => movieFileInput.click());
@@ -1415,6 +1443,11 @@ micToggleBtn.addEventListener('click', () => {
   setMicEnabled(!state.micEnabled);
 });
 
+fitModeBtn.addEventListener('click', () => {
+  const isCover = videoViewport.classList.toggle('fit-cover');
+  fitModeBtn.textContent = isCover ? 'Fit: Zoom' : 'Fit: Full';
+});
+
 // Chat
 chatForm.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -1429,10 +1462,12 @@ closeChatBtn.addEventListener('click', () => setChatOpen(false));
 
 // Fullscreen + Auto-Hide Idle Controls
 function toggleFullscreen() {
-  if (document.fullscreenElement) {
-    document.exitFullscreen().catch(() => {});
+  const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+  if (fsEl) {
+    (document.exitFullscreen || document.webkitExitFullscreen)?.call(document).catch?.(() => {});
   } else {
-    playerStage.requestFullscreen?.().catch(() => {});
+    const req = playerStage.requestFullscreen || playerStage.webkitRequestFullscreen;
+    req?.call(playerStage)?.catch?.(() => {});
   }
 }
 
@@ -1441,19 +1476,25 @@ fullscreenBtn.addEventListener('click', toggleFullscreen);
 function bumpControlsActivity() {
   playerStage.classList.remove('controls-idle');
   if (state.idleTimer) clearTimeout(state.idleTimer);
-  if (document.fullscreenElement) {
+  const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  if (isFs || state.streamActive) {
     state.idleTimer = setTimeout(() => {
-      if (document.activeElement !== chatInput) {
+      if (document.activeElement !== chatInput && state.streamActive) {
         playerStage.classList.add('controls-idle');
       }
-    }, 3000);
+    }, 3500);
   }
 }
 
 playerStage.addEventListener('mousemove', bumpControlsActivity);
+playerStage.addEventListener('touchstart', bumpControlsActivity, { passive: true });
 playerStage.addEventListener('keydown', bumpControlsActivity);
 document.addEventListener('fullscreenchange', () => {
   fullscreenBtn.textContent = document.fullscreenElement ? 'Exit Full' : 'Fullscreen';
+  bumpControlsActivity();
+});
+document.addEventListener('webkitfullscreenchange', () => {
+  fullscreenBtn.textContent = document.webkitFullscreenElement ? 'Exit Full' : 'Fullscreen';
   bumpControlsActivity();
 });
 
