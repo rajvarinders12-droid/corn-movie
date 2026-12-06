@@ -189,7 +189,8 @@
     <div id="mainGrid" class="main-grid">
       <section id="playerStage" class="player-stage">
         <div class="video-viewport">
-          <video id="movieVideo" playsinline></video>
+         <div class="video-frame">
+          <video id="movieVideo" playsinline webkit-playsinline></video>
 
           <!-- Waiting / Idle State -->
           <div id="waitingOverlay" class="stage-overlay">
@@ -216,8 +217,9 @@
           <!-- Floating emoji reactions -->
           <div id="reactionLayer" class="reaction-layer" aria-hidden="true"></div>
           <div id="reactionBar" class="reaction-bar" role="group" aria-label="Send a reaction"></div>
+         </div>
 
-          <!-- Custom Video & Audio Controls (Floating Glass Bar) -->
+          <!-- Custom Video & Audio Controls (floating over the video on desktop/fullscreen, below it on phones) -->
           <div id="controlsBar" class="controls-bar">
             <div class="timeline-row">
               <span id="currentTimeLabel" class="time-label">00:00</span>

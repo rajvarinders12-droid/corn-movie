@@ -165,6 +165,9 @@ export function createSocketIOTransport(ioFactory) {
     mode: 'socketio',
     on(event, handler) {
       socket.on(event, handler);
+      // 'connect' is announced once. A listener attached after that would wait forever (the join
+      // never starts), so replay it. Handler is attached first, so it can't be delivered twice.
+      if (event === 'connect' && socket.connected) queueMicrotask(() => handler());
     },
     emit(event, payload, ack) {
       if (typeof ack === 'function') {
@@ -712,14 +715,24 @@ export function createMqttTransport({
     window.addEventListener('beforeunload', clearRetainedPresence);
   }
 
+  // 'connect' is announced once, on the next tick. Listeners attached AFTER that must still hear it,
+  // otherwise the join never starts and the UI sits on "Joining..." forever.
+  let connectAnnounced = false;
   setTimeout(() => {
-    if (!destroyed) emitter.trigger('connect');
+    if (destroyed) return;
+    connectAnnounced = true;
+    emitter.trigger('connect');
   }, 0);
 
   return {
     mode: 'mqtt',
     on(event, handler) {
       emitter.on(event, handler);
+      if (event === 'connect' && connectAnnounced) {
+        queueMicrotask(() => {
+          if (!destroyed) handler();
+        });
+      }
     },
     emit(event, payload = {}, ack) {
       if (event === 'join-room') {

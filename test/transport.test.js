@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createMqttTransport,
+  createSocketIOTransport,
   pickHostId,
   parseRoomInput,
   normalizeRoomId,
@@ -527,4 +528,72 @@ test('a chat message from the wire can never claim to be a system message', asyn
   } finally {
     b.disconnect();
   }
+});
+
+/* ---------------- 'connect' must never be lost (join-hang regression) ---------------- */
+
+test("MQTT: a listener attached after the 'connect' tick still hears it (exactly once)", async () => {
+  const t = createMqttTransport({ mqttApi: createFakeMqttApi(), initialDelayMs: 5, heartbeatMs: 60000 });
+  try {
+    await sleep(25); // well past the setTimeout(0) the transport uses to announce connect
+    let late = 0;
+    t.on('connect', () => { late += 1; });
+    await sleep(25);
+    assert.equal(late, 1, 'late listener is replayed the connect event once');
+
+    // and it is usable: a join started from that handler completes
+    const ack = await joinViaTransport(t, { roomId: 'late01', name: 'Late', micEnabled: false });
+    assert.equal(ack.ok, true);
+  } finally {
+    t.disconnect();
+  }
+});
+
+test("MQTT: a listener attached in time is not called twice", async () => {
+  const t = createMqttTransport({ mqttApi: createFakeMqttApi(), initialDelayMs: 5, heartbeatMs: 60000 });
+  try {
+    let n = 0;
+    t.on('connect', () => { n += 1; });
+    await sleep(40);
+    assert.equal(n, 1);
+  } finally {
+    t.disconnect();
+  }
+});
+
+test("MQTT: nothing is announced after disconnect", async () => {
+  const t = createMqttTransport({ mqttApi: createFakeMqttApi(), initialDelayMs: 5, heartbeatMs: 60000 });
+  await sleep(25);
+  t.disconnect();
+  let n = 0;
+  t.on('connect', () => { n += 1; });
+  await sleep(25);
+  assert.equal(n, 0);
+});
+
+test("Socket.IO: a listener attached after the socket connected still hears 'connect'", async () => {
+  const handlers = new Map();
+  const fakeSocket = {
+    connected: true,
+    on(evt, fn) { handlers.set(evt, [...(handlers.get(evt) || []), fn]); },
+    emit() {},
+    disconnect() {},
+  };
+  const t = createSocketIOTransport(() => fakeSocket);
+  let n = 0;
+  t.on('connect', () => { n += 1; });
+  await sleep(10);
+  assert.equal(n, 1, 'replayed because the socket was already connected');
+
+  // a real later connect (reconnect) is still delivered by socket.io itself, not duplicated by us
+  for (const fn of handlers.get('connect')) fn();
+  assert.equal(n, 2);
+
+  // not connected yet => no replay, the real event will arrive
+  const notYet = { connected: false, on() {}, emit() {}, disconnect() {} };
+  const t2 = createSocketIOTransport(() => notYet);
+  let m = 0;
+  t2.on('connect', () => { m += 1; });
+  await sleep(10);
+  assert.equal(m, 0);
 });

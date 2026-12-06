@@ -19,6 +19,46 @@ export function buildMicConstraints(deviceId) {
   return { audio, video: false };
 }
 
+/**
+ * getDisplayMedia options for sharing a screen/tab to friends.
+ * `restrictOwnAudio` (Chrome 141+) removes THIS page's audio (your friends' voices) from captured
+ * system audio, which is what stops them hearing themselves echoed back through the movie stream.
+ * Browsers ignore constraints they do not know, so it is safe to always send.
+ */
+export function buildDisplayMediaOptions() {
+  return {
+    video: {
+      frameRate: { ideal: 30, max: 60 },
+      width: { ideal: 1920 },
+      height: { ideal: 1080 },
+    },
+    audio: {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: 2,
+      restrictOwnAudio: true,
+    },
+    selfBrowserSurface: 'exclude', // never offer this tab: it causes a hall of mirrors
+    surfaceSwitching: 'include',
+    systemAudio: 'include',
+  };
+}
+
+/**
+ * Decide whether the audio from a screen share is safe to send to friends.
+ *  - a browser TAB only contains that tab's sound: always safe
+ *  - a window/screen contains ALL computer sound, including friends' voices coming out of the host's
+ *    speakers: only safe when the browser confirms it filtered this page's audio out
+ * @returns {{keep: boolean, reason: 'none'|'tab'|'filtered'|'unfiltered'}}
+ */
+export function evaluateDisplayAudio(videoSettings, audioSettings) {
+  if (!audioSettings) return { keep: false, reason: 'none' };
+  if (videoSettings?.displaySurface === 'browser') return { keep: true, reason: 'tab' };
+  if (audioSettings.restrictOwnAudio === true) return { keep: true, reason: 'filtered' };
+  return { keep: false, reason: 'unfiltered' };
+}
+
 function mergeFmtp(existing, updates) {
   const map = new Map();
   for (const part of existing.split(';')) {

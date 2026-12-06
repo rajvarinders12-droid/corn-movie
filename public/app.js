@@ -6,8 +6,10 @@ import {
   REACTION_EMOJIS,
 } from './transport.js';
 import {
+  buildDisplayMediaOptions,
   buildMicConstraints,
   computeRmsDb,
+  evaluateDisplayAudio,
   createSpeakingDetector,
   levelToMeter,
   pickFallbackDevice,
@@ -1459,6 +1461,17 @@ async function ensureViewerPlayback() {
   }
 }
 
+// Never encode more than 1080p. A 4K file (or a hi-dpi screen recording) forced through a software
+// encoder at full size can exhaust memory and crash the whole tab ("Aw, Snap! STATUS_BREAKPOINT").
+const MAX_STREAM_HEIGHT = 1080;
+const MAX_STREAM_WIDTH = 1920;
+
+function streamDownscaleFactor(track) {
+  const { width, height } = track?.getSettings?.() || {};
+  if (!width || !height) return 1;
+  return Math.max(1, width / MAX_STREAM_WIDTH, height / MAX_STREAM_HEIGHT);
+}
+
 function applyVideoSenderParameters(sender) {
   if (!sender?.getParameters || !sender?.setParameters) return;
   try {
@@ -1468,7 +1481,8 @@ function applyVideoSenderParameters(sender) {
     }
     params.degradationPreference = 'maintain-resolution';
     params.encodings[0].maxBitrate = state.streamMaxBitrate;
-    params.encodings[0].scaleResolutionDownBy = 1;
+    params.encodings[0].scaleResolutionDownBy = streamDownscaleFactor(sender.track);
+    params.encodings[0].maxFramerate = 30;
     params.encodings[0].networkPriority = 'high';
     sender.setParameters(params).catch(() => {});
   } catch {
@@ -1603,6 +1617,7 @@ function stopHostStream({ notify = true } = {}) {
     URL.revokeObjectURL(state.hostFileUrl);
     state.hostFileUrl = null;
   }
+  clearFileStreamMarker();
 
   movieVideo.pause();
   movieVideo.removeAttribute('src');
@@ -1627,10 +1642,25 @@ function stopHostStream({ notify = true } = {}) {
   }
 }
 
+// If the tab dies while streaming a file there is no event to catch, so leave a marker that a normal
+// unload clears. Finding it on the next load means the last file stream crashed the page.
+const FILE_STREAM_MARKER = 'movieGang.fileStreaming';
+
+function markFileStreaming() {
+  try { sessionStorage.setItem(FILE_STREAM_MARKER, '1'); } catch {}
+}
+
+function clearFileStreamMarker() {
+  try { sessionStorage.removeItem(FILE_STREAM_MARKER); } catch {}
+}
+
+window.addEventListener('pagehide', clearFileStreamMarker);
+
 async function startHostMovieFile(file) {
   if (!isHost() || !file) return;
   stopHostStream({ notify: false });
   hideWarning();
+  markFileStreaming();
 
   const lowerName = file.name.toLowerCase();
   if (lowerName.endsWith('.mkv') || lowerName.endsWith('.avi')) {
@@ -1784,22 +1814,25 @@ function stopHostAudioWatchdog() {
 async function startHostTabShare() {
   if (!isHost()) return;
   try {
-    const displayStream = await navigator.mediaDevices.getDisplayMedia({
-      video: {
-        frameRate: { ideal: 30, max: 60 },
-        width: { ideal: 1920 },
-        height: { ideal: 1080 },
-      },
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-        channelCount: 2,
-      },
-    });
+    const displayStream = await navigator.mediaDevices.getDisplayMedia(buildDisplayMediaOptions());
 
     stopHostStream({ notify: false });
     hideWarning();
+
+    // Sharing a window/screen with computer sound would also capture your friends' voices coming out
+    // of your speakers and send them straight back to them (an echo). Keep that audio only when it is
+    // a single tab, or the browser confirms it filtered this page's own audio out.
+    const firstAudio = displayStream.getAudioTracks()[0];
+    const verdict = evaluateDisplayAudio(
+      displayStream.getVideoTracks()[0]?.getSettings?.(),
+      firstAudio?.getSettings?.()
+    );
+    if (firstAudio && !verdict.keep) {
+      displayStream.getAudioTracks().forEach((track) => {
+        track.stop();
+        displayStream.removeTrack(track);
+      });
+    }
 
     state.hostDisplayStream = displayStream;
     state.hostStream = displayStream;
@@ -1811,9 +1844,13 @@ async function startHostTabShare() {
     if (audioTracks[0] && 'contentHint' in audioTracks[0]) {
       audioTracks[0].contentHint = 'music';
     }
-    if (audioTracks.length === 0) {
+    if (verdict.reason === 'unfiltered') {
       showWarning(
-        'No audio was shared! Stop and re-share while making sure "Share tab audio" (or "Also share system audio" on Entire Screen) is checked in the popup.'
+        "Movie sound was NOT shared, to stop your friends hearing their own voice echoed back. Your browser can't filter their voices out of a whole-screen or window share. To share sound: use \"Share Screen / Tab\", pick the \"Chrome Tab\" pane and tick \"Share tab audio\" (or update Chrome/Brave to the latest version)."
+      );
+    } else if (audioTracks.length === 0) {
+      showWarning(
+        'No audio was shared! Stop and re-share while making sure "Share tab audio" is checked in the popup (pick the "Chrome Tab" pane).'
       );
     }
 
@@ -2161,9 +2198,7 @@ function leaveParty() {
   reactionLayer.innerHTML = '';
   hiddenUnread = 0;
   updateDocTitle();
-  if (document.fullscreenElement) {
-    document.exitFullscreen().catch(() => {});
-  }
+  exitFullscreen();
 }
 
 /* ==================== Event Listeners ==================== */
@@ -2410,22 +2445,82 @@ chatToggleBtn.addEventListener('click', () => setChatOpen(!state.chatOpen));
 closeChatBtn.addEventListener('click', () => setChatOpen(false));
 
 // Fullscreen + Auto-Hide Idle Controls
-function toggleFullscreen() {
-  const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
-  if (fsEl) {
-    (document.exitFullscreen || document.webkitExitFullscreen)?.call(document).catch?.(() => {});
+const isPhoneLayout = () => window.matchMedia('(max-width: 900px)').matches;
+let chatWasOpenBeforeFs = null;
+
+function isFullscreenActive() {
+  return Boolean(
+    document.fullscreenElement || document.webkitFullscreenElement || playerStage.classList.contains('pseudo-fs')
+  );
+}
+
+/** One place that reflects fullscreen state (real or in-page) into the UI. */
+function syncFullscreenUI() {
+  const active = isFullscreenActive();
+  playerStage.classList.toggle('is-fs', active);
+  document.body.classList.toggle('fs-lock', active);
+  fullscreenBtn.textContent = active ? 'Exit Full' : 'Fullscreen';
+
+  if (active) {
+    // On a phone the chat panel would cover the picture: tuck it away, bring it back on exit
+    if (chatWasOpenBeforeFs === null && isPhoneLayout()) {
+      chatWasOpenBeforeFs = state.chatOpen;
+      setChatOpen(false);
+    }
+    if (window.matchMedia('(pointer: coarse)').matches) {
+      screen.orientation?.lock?.('landscape')?.catch?.(() => {});
+    }
   } else {
-    const req = playerStage.requestFullscreen || playerStage.webkitRequestFullscreen;
-    req?.call(playerStage)?.catch?.(() => {});
+    if (chatWasOpenBeforeFs !== null) {
+      setChatOpen(chatWasOpenBeforeFs);
+      chatWasOpenBeforeFs = null;
+    }
+    try { screen.orientation?.unlock?.(); } catch {}
+  }
+  bumpControlsActivity();
+}
+
+async function enterFullscreen() {
+  const req = playerStage.requestFullscreen || playerStage.webkitRequestFullscreen;
+  if (req) {
+    try {
+      await req.call(playerStage);
+      return;
+    } catch {
+      // fall through to the in-page version
+    }
+  }
+  // iPhone Safari cannot fullscreen an element, so fill the screen from inside the page
+  playerStage.classList.add('pseudo-fs');
+  syncFullscreenUI();
+}
+
+function exitFullscreen() {
+  if (document.fullscreenElement || document.webkitFullscreenElement) {
+    try {
+      (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
+    } catch {}
+  }
+  if (playerStage.classList.contains('pseudo-fs')) {
+    playerStage.classList.remove('pseudo-fs');
+    syncFullscreenUI();
   }
 }
 
+function toggleFullscreen() {
+  if (isFullscreenActive()) exitFullscreen();
+  else enterFullscreen();
+}
+
 fullscreenBtn.addEventListener('click', toggleFullscreen);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && playerStage.classList.contains('pseudo-fs')) exitFullscreen();
+});
 
 function bumpControlsActivity() {
   playerStage.classList.remove('controls-idle');
   if (state.idleTimer) clearTimeout(state.idleTimer);
-  const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  const isFs = isFullscreenActive();
   if (isFs || state.streamActive) {
     state.idleTimer = setTimeout(() => {
       if (document.activeElement !== chatInput && state.streamActive) {
@@ -2438,14 +2533,8 @@ function bumpControlsActivity() {
 playerStage.addEventListener('mousemove', bumpControlsActivity);
 playerStage.addEventListener('touchstart', bumpControlsActivity, { passive: true });
 playerStage.addEventListener('keydown', bumpControlsActivity);
-document.addEventListener('fullscreenchange', () => {
-  fullscreenBtn.textContent = document.fullscreenElement ? 'Exit Full' : 'Fullscreen';
-  bumpControlsActivity();
-});
-document.addEventListener('webkitfullscreenchange', () => {
-  fullscreenBtn.textContent = document.webkitFullscreenElement ? 'Exit Full' : 'Fullscreen';
-  bumpControlsActivity();
-});
+document.addEventListener('fullscreenchange', syncFullscreenUI);
+document.addEventListener('webkitfullscreenchange', syncFullscreenUI);
 
 // Keyboard Shortcuts
 document.addEventListener('keydown', (e) => {
@@ -2551,6 +2640,18 @@ if (typeof prefs.chatSound === 'boolean') state.chatSound = prefs.chatSound;
 updateChatSoundBtn();
 autoDuckBtn.setAttribute('aria-pressed', String(state.autoDuck));
 micToggleBtn.setAttribute('aria-pressed', 'false');
+
+// The last page load died while streaming a file (the marker is cleared on any normal unload)
+try {
+  if (sessionStorage.getItem(FILE_STREAM_MARKER)) {
+    clearFileStreamMarker();
+    lobbyError.textContent =
+      'The page crashed while streaming a video file. If it happens again, convert the movie to 1080p H.264/AAC .mp4 (or use "Share Screen / Tab"), then try again.';
+    lobbyError.hidden = false;
+  }
+} catch {
+  // sessionStorage unavailable
+}
 
 // Initial room from an invite link; otherwise the field stays empty (Start a New Party makes one)
 const params = new URLSearchParams(window.location.search);

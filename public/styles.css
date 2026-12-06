@@ -1618,6 +1618,223 @@ summary {
   padding-bottom: 96px;
 }
 
+/* ==================== Video frame wrapper + phone layout ==================== */
+/* Desktop: the frame fills the viewport and the controls float over it, exactly as before. */
+.video-frame {
+  position: absolute;
+  inset: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.controls-bar {
+  padding-left: max(14px, env(safe-area-inset-left));
+  padding-right: max(14px, env(safe-area-inset-right));
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
+}
+
+body.fs-lock {
+  overflow: hidden;
+}
+
+/* In-page fullscreen: iPhone Safari cannot fullscreen an element, so we fill the screen ourselves */
+.player-stage.pseudo-fs {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  z-index: 2000;
+  display: block;
+  background: #000;
+}
+
+/* Fullscreen (real or in-page): the picture fills everything, controls float on top */
+.player-stage.is-fs .video-viewport {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+
+.player-stage.is-fs .video-frame {
+  position: absolute;
+  inset: 0;
+}
+
+.player-stage.is-fs .controls-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.68) 65%, transparent 100%);
+  padding-top: 22px;
+}
+
+.player-stage.is-fs .chat-panel {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  bottom: 92px;
+  width: min(330px, 72vw);
+  height: auto;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 16px;
+  background: rgba(13, 17, 27, 0.82);
+  backdrop-filter: blur(16px);
+}
+
+.player-stage.is-fs .chat-toast-container {
+  bottom: 94px;
+}
+
+@media (max-width: 900px) {
+  /* ---- compact header: logo mark + room + Leave on top, participants in one scrollable row ---- */
+  .top-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
+  }
+  .top-left {
+    flex: 1 1 0;
+    min-width: 0;
+    gap: 6px;
+  }
+  .top-right {
+    flex: 0 0 auto;
+  }
+  .top-center {
+    order: 3;
+    flex: 1 0 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 6px;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .top-center::-webkit-scrollbar {
+    display: none;
+  }
+  .logo-text {
+    font-size: 0;
+    gap: 0;
+  }
+  .logo-mark {
+    font-size: 0.68rem;
+  }
+  .room-pill {
+    gap: 6px;
+    padding: 2px 4px 2px 10px;
+    font-size: 0.78rem;
+  }
+  .role-badge,
+  .connection-badge {
+    padding: 3px 8px;
+    font-size: 0.7rem;
+  }
+  .participant-chip {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 3px 9px 3px 4px;
+    font-size: 0.74rem;
+  }
+  .avatar-circle {
+    width: 20px;
+    height: 20px;
+    font-size: 0.64rem;
+  }
+  #leaveBtn,
+  #claimHostBtn,
+  #copyInviteBtn {
+    min-height: 30px;
+    padding: 4px 10px;
+    font-size: 0.78rem;
+  }
+
+  /* ---- stage: video on top, controls directly UNDER it (never over the status card) ---- */
+  .video-viewport {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 200px;
+  }
+  .video-frame {
+    position: relative;
+    inset: auto;
+    flex: 1 1 auto;
+    min-height: 0;
+    background: #000;
+  }
+  .controls-bar {
+    position: static;
+    flex: 0 0 auto;
+    background: #0b0e16;
+    border-top: 1px solid var(--border);
+    padding: 8px max(10px, env(safe-area-inset-left)) 8px max(10px, env(safe-area-inset-right));
+    gap: 6px;
+  }
+  /* Keep the controls reachable on the phone (they only auto-hide in fullscreen) */
+  .player-stage:not(.is-fs).controls-idle .controls-bar {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+  }
+  .chat-panel {
+    height: 34%;
+    min-height: 150px;
+  }
+  .stage-overlay {
+    padding: 52px 12px 12px;
+  }
+  #soundUnlockOverlay {
+    padding-bottom: 16px;
+  }
+  .chat-toast-container {
+    left: 10px;
+    bottom: 10px;
+    max-width: calc(100% - 20px);
+  }
+  .mic-device-select,
+  .quality-select {
+    max-width: 96px;
+    padding: 3px 6px;
+  }
+  .controls-group {
+    flex-wrap: wrap;
+  }
+}
+
+/* Phones turned sideways: video and chat side by side, nothing stacked off-screen */
+@media (max-width: 950px) and (orientation: landscape) and (max-height: 520px) {
+  .player-stage {
+    flex-direction: row;
+  }
+  .chat-panel {
+    width: 240px;
+    height: auto;
+    min-height: 0;
+    border-top: none;
+    border-left: 1px solid var(--border);
+  }
+  .top-bar {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  .top-center {
+    flex: 1 1 auto;
+    order: 2;
+    min-width: 0;
+  }
+  .stage-overlay {
+    padding: 40px 12px 8px;
+  }
+  .overlay-card {
+    padding: 10px 14px;
+  }
+}
+
 /* DDfans tagline */
 .tagline {
   margin: -2px 0 10px;

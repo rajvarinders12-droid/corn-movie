@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildDisplayMediaOptions,
   buildMicConstraints,
+  evaluateDisplayAudio,
   tuneVoiceSdp,
   computeRmsDb,
   levelToMeter,
@@ -98,6 +100,33 @@ test('speaking detector: a quiet microphone can still trigger', () => {
   let t = 0;
   for (; t < 2000; t += 60) d.update(-80, t); // very quiet room
   assert.equal(d.update(-40, t), true);
+});
+
+test('buildDisplayMediaOptions asks the browser to drop this page\'s own audio and caps at 1080p', () => {
+  const o = buildDisplayMediaOptions();
+  assert.equal(o.audio.restrictOwnAudio, true);
+  assert.equal(o.audio.echoCancellation, false);
+  assert.equal(o.selfBrowserSurface, 'exclude');
+  assert.equal(o.video.height.ideal, 1080);
+});
+
+test('evaluateDisplayAudio keeps tab audio and filtered audio, drops unfiltered system audio', () => {
+  assert.deepEqual(evaluateDisplayAudio({ displaySurface: 'browser' }, {}), { keep: true, reason: 'tab' });
+  for (const surface of ['monitor', 'window']) {
+    assert.deepEqual(
+      evaluateDisplayAudio({ displaySurface: surface }, { restrictOwnAudio: true }),
+      { keep: true, reason: 'filtered' }
+    );
+    assert.deepEqual(
+      evaluateDisplayAudio({ displaySurface: surface }, { restrictOwnAudio: false }),
+      { keep: false, reason: 'unfiltered' }
+    );
+    assert.deepEqual(evaluateDisplayAudio({ displaySurface: surface }, {}), { keep: false, reason: 'unfiltered' });
+  }
+  assert.deepEqual(evaluateDisplayAudio({ displaySurface: 'browser' }, undefined), { keep: false, reason: 'none' });
+  assert.deepEqual(evaluateDisplayAudio(undefined, undefined), { keep: false, reason: 'none' });
+  // unknown surface + no filter confirmation is treated as unsafe
+  assert.deepEqual(evaluateDisplayAudio(undefined, {}), { keep: false, reason: 'unfiltered' });
 });
 
 test('pickFallbackDevice prefers the saved device, then "default", then the first input', () => {

@@ -56,6 +56,16 @@ ffmpeg -i "movie.mkv" -map 0:v:0 -map 0:a:0 -c:v copy -c:a aac -b:a 192k -movfla
 
 Chrome on macOS can't share system audio, so converting is the reliable fix there.
 
+## Sharing a screen: echo protection
+
+If you share a whole screen or window, your friends' voices coming out of your speakers would be
+captured and sent straight back to them (an echo). So movie sound is only shared when it's safe:
+sharing a **browser tab** (pick the "Chrome Tab" pane and tick "Share tab audio") always includes
+sound; screen/window sound is included only when the browser confirms it filtered DDfans' own audio
+out (recent Chrome/Brave). Otherwise the sound is dropped and the host sees how to fix it. Wearing
+headphones as host removes the echo entirely. Streams are capped at 1080p / 30 fps so huge 4K files
+can't crash the tab.
+
 ## Tips for phones
 
 - iPhone: you can't use the microphone while a phone call is active, and Safari needs one tap before
