@@ -8,6 +8,12 @@ const PRESENCE_HEARTBEAT_MS = 15000;
 const PRESENCE_TTL_MS = 75000;
 const REACTION_MIN_INTERVAL_MS = 150;
 
+// Chat history for late joiners over MQTT: a retained ring buffer of the last N messages
+// (one retained topic per slot, slot = seq % N), ignored once older than the TTL.
+export const CHAT_HISTORY_SLOTS = 30;
+export const CHAT_HISTORY_TTL_MS = 3 * 60 * 60 * 1000;
+const CLIENT_ID_RE = /^[\w-]{6,40}$/;
+
 /** Quick reactions shown as floating emoji over the movie. Shared with server.js. */
 export const REACTION_EMOJIS = [
   '\u{1F44D}', // thumbs up
@@ -19,26 +25,16 @@ export const REACTION_EMOJIS = [
 ];
 
 /**
- * STUN + TURN servers for the movie/voice RTCPeerConnections. STUN alone fails on many
- * mobile networks (symmetric / carrier-grade NAT), so public TURN relays are included
- * as a fallback. For production reliability host your own TURN server and set
+ * Built-in ICE servers: STUN only. STUN lets two friendly networks find each other, but strict
+ * networks (mobile carrier NAT, many Wi-Fi networks) need a TURN relay, which needs credentials,
+ * so it is NOT hard-coded here: the old public relays (Open Relay / PeerJS) no longer respond.
+ * Relays come from /api/ice (see lib/ice-providers.js and the README), or set
  * `window.MG_ICE_SERVERS = [...]` before the app loads (see public/ice-config.js).
  */
 export const DEFAULT_ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
-  { urls: 'stun:openrelay.metered.ca:80' },
-  {
-    urls: [
-      'turn:openrelay.metered.ca:80',
-      'turn:openrelay.metered.ca:443',
-      'turn:openrelay.metered.ca:443?transport=tcp',
-      'turns:openrelay.metered.ca:443?transport=tcp',
-    ],
-    username: 'openrelayproject',
-    credential: 'openrelayproject',
-  },
 ];
 
 export function getIceServers() {
@@ -256,7 +252,36 @@ export function createMqttTransport({
     },
     participants: new Map(),
     seenMsgIds: new Set(),
+    chatSeq: 0,
   };
+  /** Own messages already surfaced to the UI (a retried send must not render twice). */
+  const deliveredOwnIds = new Set();
+  let historyBuffer = [];
+
+  /** Validate/normalise a chat message from the wire. Peers can never mark a message as system. */
+  function sanitizeChatMessage(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (typeof raw.id !== 'string' || !raw.id || typeof raw.text !== 'string') return null;
+    const text = raw.text.slice(0, MAX_CHAT_LENGTH);
+    if (!text.trim()) return null;
+    const message = {
+      id: raw.id.slice(0, 120),
+      senderId: typeof raw.senderId === 'string' ? raw.senderId.slice(0, 80) : '',
+      senderName: normalizeName(raw.senderName),
+      text,
+      timestamp: Number.isFinite(raw.timestamp) ? raw.timestamp : Date.now(),
+      system: false,
+      seq: Number.isInteger(raw.seq) && raw.seq >= 0 ? raw.seq : 0,
+    };
+    if (typeof raw.clientId === 'string' && CLIENT_ID_RE.test(raw.clientId)) {
+      message.clientId = raw.clientId;
+    }
+    return message;
+  }
+
+  function historyTopic(seq) {
+    return `${baseTopic}/hist/${seq % CHAT_HISTORY_SLOTS}`;
+  }
 
   function serializeParticipants() {
     return Array.from(state.participants.values()).map((p) => ({
@@ -529,6 +554,34 @@ export function createMqttTransport({
         return;
       }
 
+      if (topic.startsWith(`${baseTopic}/hist/`)) {
+        // Retained history only matters while joining; afterwards live /chat delivers messages.
+        if (initialReady) return;
+        const msg = sanitizeChatMessage(parsed);
+        if (!msg) return;
+        if (Date.now() - msg.timestamp > CHAT_HISTORY_TTL_MS) {
+          // Stale slot from an old party: tidy it up so it doesn't linger on the broker.
+          try { client.publish(topic, '', { retain: true, qos: 1 }); } catch {}
+          return;
+        }
+        state.chatSeq = Math.max(state.chatSeq, msg.seq);
+        if (!state.seenMsgIds.has(msg.id)) {
+          state.seenMsgIds.add(msg.id);
+          historyBuffer.push(msg);
+        }
+        return;
+      }
+
+      if (topic === `${baseTopic}/typing`) {
+        if (parsed.senderId === selfId || typeof parsed.senderId !== 'string') return;
+        emitter.trigger('participant-typing', {
+          participantId: parsed.senderId,
+          name: normalizeName(parsed.senderName),
+          typing: Boolean(parsed.typing),
+        });
+        return;
+      }
+
       if (topic === `${baseTopic}/signal/${selfId}`) {
         emitter.trigger('webrtc-signal', parsed);
         return;
@@ -545,9 +598,12 @@ export function createMqttTransport({
       }
 
       if (topic === `${baseTopic}/chat`) {
-        if (parsed.id && state.seenMsgIds.has(parsed.id)) return;
-        if (parsed.id) state.seenMsgIds.add(parsed.id);
-        emitter.trigger('chat-message', parsed);
+        const msg = sanitizeChatMessage(parsed);
+        if (!msg) return;
+        if (state.seenMsgIds.has(msg.id)) return;
+        state.seenMsgIds.add(msg.id);
+        state.chatSeq = Math.max(state.chatSeq, msg.seq);
+        emitter.trigger('chat-message', msg);
         return;
       }
 
@@ -570,6 +626,8 @@ export function createMqttTransport({
       [
         `${baseTopic}/presence/+`,
         `${baseTopic}/chat`,
+        `${baseTopic}/hist/+`,
+        `${baseTopic}/typing`,
         `${baseTopic}/react`,
         `${baseTopic}/stream`,
         `${baseTopic}/signal/${selfId}`,
@@ -604,6 +662,11 @@ export function createMqttTransport({
             prunePresence();
           }, heartbeatMs);
 
+          const pastMessages = historyBuffer
+            .slice()
+            .sort((a, b) => a.timestamp - b.timestamp || a.seq - b.seq);
+          historyBuffer = [];
+
           ack?.({
             ok: true,
             roomId,
@@ -613,6 +676,7 @@ export function createMqttTransport({
             mediaState: state.mediaState,
             participants: serializeParticipants(),
             chatHistory: [
+              ...pastMessages,
               {
                 id: `sys-welcome-${Date.now()}`,
                 senderId: 'system',
@@ -634,6 +698,12 @@ export function createMqttTransport({
       client.publish(`${baseTopic}/presence/${selfId}`, '', { retain: true, qos: 1 });
       if (state.hostId === selfId) {
         client.publish(`${baseTopic}/stream`, '', { retain: true, qos: 1 });
+      }
+      // Last one out wipes the retained chat so a finished party doesn't linger on the broker.
+      if (state.chatSeq > 0 && state.participants.size <= 1) {
+        for (let slot = 0; slot < CHAT_HISTORY_SLOTS; slot += 1) {
+          client.publish(`${baseTopic}/hist/${slot}`, '', { retain: true, qos: 1 });
+        }
       }
     } catch {}
   }
@@ -721,18 +791,53 @@ export function createMqttTransport({
           ack?.({ ok: false });
           return;
         }
+        const clientId =
+          typeof payload.clientId === 'string' && CLIENT_ID_RE.test(payload.clientId)
+            ? payload.clientId
+            : '';
+        // Same clientId => same message id, so a retry is deduped by every receiver.
+        const id = clientId
+          ? `${selfId}-${clientId}`
+          : `${Date.now()}-${selfId}-${Math.random().toString(36).slice(2, 6)}`;
+        state.chatSeq += 1;
         const message = {
-          id: `${Date.now()}-${selfId}-${Math.random().toString(36).slice(2, 6)}`,
+          id,
+          clientId: clientId || undefined,
           senderId: selfId,
           senderName: state.selfName,
           text: cleaned,
           timestamp: Date.now(),
           system: false,
+          seq: state.chatSeq,
         };
-        state.seenMsgIds.add(message.id);
-        emitter.trigger('chat-message', message);
-        client.publish(`${baseTopic}/chat`, JSON.stringify(message), { qos: 1 });
-        ack?.({ ok: true, message });
+        const body = JSON.stringify(message);
+        state.seenMsgIds.add(id);
+
+        // Only report "sent" once the broker confirmed it (QoS 1 PUBACK), not optimistically.
+        client.publish(`${baseTopic}/chat`, body, { qos: 1 }, (err) => {
+          if (destroyed) return;
+          if (err) {
+            ack?.({ ok: false, error: 'Message was not delivered.' });
+            return;
+          }
+          if (!deliveredOwnIds.has(id)) {
+            deliveredOwnIds.add(id);
+            emitter.trigger('chat-message', message);
+          }
+          ack?.({ ok: true, message });
+        });
+        // Retained ring buffer for people who join later (best effort).
+        client.publish(historyTopic(message.seq), body, { retain: true, qos: 1 });
+      } else if (event === 'typing') {
+        client.publish(
+          `${baseTopic}/typing`,
+          JSON.stringify({
+            senderId: selfId,
+            senderName: state.selfName,
+            typing: Boolean(payload.typing),
+          }),
+          { qos: 0 }
+        );
       } else if (event === 'reaction') {
         const now = Date.now();
         if (now - lastReactionAt < REACTION_MIN_INTERVAL_MS) return;

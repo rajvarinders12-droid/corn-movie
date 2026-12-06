@@ -1309,3 +1309,323 @@ input[type="text"]:focus {
     display: none;
   }
 }
+
+/* ==================== Lobby: automatic room code ==================== */
+.center-hint {
+  display: block;
+  text-align: center;
+  margin-top: -6px;
+}
+
+.or-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0 -2px;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.or-divider::before,
+.or-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+/* When someone opens an invite link, joining is the primary action */
+.lobby-form.has-invite #joinBtn {
+  background: var(--accent);
+  border-color: transparent;
+}
+
+.lobby-form.has-invite #createPartyBtn {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  opacity: 0.01;
+  pointer-events: none;
+}
+
+.warning-actions {
+  display: inline-flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.overlay-help {
+  margin: 10px 0 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+}
+
+/* ==================== Mic: level meter, device picker, push-to-talk ==================== */
+.mic-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mic-meter {
+  width: 46px;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.mic-meter-fill {
+  width: 0;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ok);
+  transition: width 0.06s linear, background-color 0.15s ease;
+}
+
+.mic-meter-fill[data-level="warm"] { background: var(--warn); }
+.mic-meter-fill[data-level="hot"] { background: #ef4444; }
+
+.mic-device-select {
+  max-width: 150px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+  text-overflow: ellipsis;
+}
+
+.mic-device-select option {
+  background: var(--surface-solid);
+  color: var(--text);
+}
+
+.mic-btn.ptt-active {
+  background: rgba(34, 197, 94, 0.34);
+  border-color: var(--ok);
+  color: #dcfce7;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.28);
+}
+
+/* ==================== Chat: grouping, links, send states, typing ==================== */
+.chat-header-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.chat-msg.grouped {
+  margin-top: -5px;
+  padding-top: 4px;
+  border-top-left-radius: 4px;
+  border-top-right-radius: 4px;
+}
+
+.chat-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-msg a {
+  color: #8ab4ff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.chat-msg a:hover {
+  color: #b5ceff;
+}
+
+.chat-msg.pending {
+  opacity: 0.6;
+}
+
+.chat-msg.failed {
+  border-color: rgba(239, 68, 68, 0.6);
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.chat-status {
+  margin-top: 3px;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.chat-msg.failed .chat-status {
+  color: #fca5a5;
+}
+
+.retry-btn {
+  margin-left: 4px;
+  padding: 1px 8px;
+  border: 1px solid rgba(239, 68, 68, 0.6);
+  border-radius: 999px;
+  background: transparent;
+  color: #fecaca;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.retry-btn:hover {
+  background: rgba(239, 68, 68, 0.25);
+}
+
+.chat-msg.mention {
+  border-color: rgba(245, 158, 11, 0.7);
+  background: rgba(245, 158, 11, 0.12);
+  animation: mentionFlash 1.2s ease 1;
+}
+
+@keyframes mentionFlash {
+  0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.6); }
+  100% { box-shadow: 0 0 0 10px rgba(245, 158, 11, 0); }
+}
+
+.typing-indicator {
+  min-height: 1.4em; /* reserved so the chat doesn't jump when someone starts typing */
+  padding: 2px 14px 0;
+  font-size: 0.74rem;
+  font-style: italic;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==================== Mobile: stop iOS auto-zoom, never overflow sideways ==================== */
+html,
+body {
+  overflow-x: hidden;
+  max-width: 100%;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+button,
+input,
+select,
+summary {
+  touch-action: manipulation; /* no double-tap zoom delay on controls */
+}
+
+.party-view,
+.main-grid,
+.player-stage,
+.video-viewport,
+.controls-bar,
+.chat-panel,
+.top-bar,
+.host-bar {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.chat-form input,
+.room-input-row input {
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  /* iOS Safari zooms the whole page when focusing any input under 16px, and never zooms back.
+     That is what pushed the right edge off-screen. */
+  input[type="text"],
+  input[type="search"],
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  .mic-device-select,
+  .quality-select {
+    font-size: 16px;
+  }
+  .mic-device-select {
+    max-width: 120px;
+  }
+  .mic-meter {
+    width: 36px;
+  }
+  .top-bar {
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .top-left {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .top-center {
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .host-bar {
+    padding: 8px 10px;
+  }
+  .controls-row,
+  .controls-group {
+    min-width: 0;
+  }
+  .warning-banner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    font-size: 0.8rem;
+  }
+  .warning-actions {
+    justify-content: flex-end;
+  }
+}
+
+@media (max-width: 420px) {
+  .lobby-card {
+    padding: 20px 16px;
+  }
+  .lobby-card h1 {
+    font-size: 1.4rem;
+  }
+  .feature-strip {
+    display: none; /* marketing chips just push the form below the fold on phones */
+  }
+  .btn-large {
+    padding: 13px 16px;
+  }
+}
+
+/* Viewer is watching muted until they tap: keep the picture visible behind the prompt */
+#soundUnlockOverlay {
+  background: rgba(7, 9, 14, 0.18);
+  align-items: flex-end;
+  padding-bottom: 96px;
+}
+
+/* DDfans tagline */
+.tagline {
+  margin: -2px 0 10px;
+  font-size: 0.95rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  background: linear-gradient(90deg, #ff4d5a, #ffb347);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}

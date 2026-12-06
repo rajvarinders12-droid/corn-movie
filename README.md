@@ -1,4 +1,6 @@
-# Movie Gang — Private Watch Party
+# DDfans — Private Watch Party
+
+> **Ain't no party like DD virtual party.**
 
 Stream a movie (or your screen) to friends in real time, with voice chat, in-movie text chat,
 emoji reactions and automatic sound ducking. Friends only need a browser; only the host needs the file.
@@ -8,10 +10,57 @@ emoji reactions and automatic sound ducking. Friends only need a browser; only t
 ```bash
 npm install
 npm start          # http://localhost:3000  (Socket.IO mode)
-npm test           # unit tests (server + transports)
+npm test           # unit tests (server, transports, voice/chat/network helpers)
 ```
 
 Deploying `public/` as a **static site** (Vercel / GitHub Pages) also works with no server.
+
+## Using it
+
+- **Start a New Party** creates a private room code for you (like `K7QM-4XR9`) and takes you straight in.
+  Share the invite link; friends open it, type a name and tap **Join**.
+- Whoever owns the movie file taps **Take Host**, then **Stream Video File** or **Share Screen / Tab**.
+- Shortcuts: `Space`/`K` play-pause, `←`/`J` and `→`/`L` seek 10s, `M` mic, hold `V` to talk,
+  `C` chat, `F` fullscreen.
+- Chat supports links, shows "X is typing", shows Sending / Not sent (with Retry), and replays recent
+  history to people who join late.
+
+## Black video or no voice for friends? You need a TURN relay
+
+Movie and voice go **directly between devices** (WebRTC). STUN (built in) is enough when both networks
+are friendly. **Mobile carrier networks and many Wi-Fi networks block direct connections**, so a *TURN
+relay* is required, and relay servers need credentials. The free public relays this project used
+before (Open Relay, PeerJS) **no longer respond**, so none are hard-coded any more. Without a relay the
+app tells you ("No relay server is set up") and friends on strict networks will see a black screen.
+
+Pick **one** option and set its environment variables (Vercel: *Project → Settings → Environment
+Variables*, then redeploy; Node: export them before `npm start`). Secrets stay on the server; the
+browser only receives short-lived credentials from `/api/ice`.
+
+| Provider | Variables |
+| --- | --- |
+| Cloudflare Realtime TURN (free tier) | `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_API_TOKEN` |
+| Metered.ca (free tier) | `METERED_APP_NAME` (the `<name>` in `<name>.metered.live`), `METERED_API_KEY` |
+| Your own server (coturn, etc.) | `TURN_URL` (comma separated ok), `TURN_USERNAME`, `TURN_CREDENTIAL` |
+
+Open the site's `/api/ice` in a browser to check: `"relay": true` means a relay is configured.
+
+## No sound from a movie file?
+
+Browsers can't decode Dolby (AC3/E-AC3/DD+) or DTS audio, common in `.mkv` downloads. The host sees a
+banner with a one-click command that converts only the audio (video is copied, takes seconds):
+
+```bash
+ffmpeg -i "movie.mkv" -map 0:v:0 -map 0:a:0 -c:v copy -c:a aac -b:a 192k -movflags +faststart "movie-aac.mp4"
+```
+
+Chrome on macOS can't share system audio, so converting is the reliable fix there.
+
+## Tips for phones
+
+- iPhone: you can't use the microphone while a phone call is active, and Safari needs one tap before
+  it plays sound ("Tap to enable sound").
+- Hosting a movie file or sharing a screen needs a desktop browser (phones can watch and chat).
 
 ## How it connects
 
@@ -20,36 +69,16 @@ Deploying `public/` as a **static site** (Vercel / GitHub Pages) also works with
 | **MQTT** (static) | Hosted as static files | Public MQTT-over-WebSocket brokers | Presence has a heartbeat, so crashed tabs are dropped and the host role moves on |
 | **Socket.IO** | `npm start` / any Node host | Your own server | Rooms live in memory on the server |
 
-In both modes the **movie and voice travel peer-to-peer over WebRTC**; the signaling layer only
-carries chat, presence and connection setup.
-
-## If friends can't connect (mobile data, strict networks)
-
-WebRTC needs a TURN relay when direct connections are blocked. The app ships with free public
-relays, which can be slow or rate-limited. For reliable results, run your own (e.g. coturn) or use a
-provider's free tier, then edit [`public/ice-config.js`](public/ice-config.js):
-
-```js
-window.MG_ICE_SERVERS = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'turns:your-turn-host:443?transport=tcp', username: 'USER', credential: 'PASS' },
-];
-```
-
-In Socket.IO mode you can instead set `TURN_URL`, `TURN_USERNAME` and `TURN_CREDENTIAL` as
-environment variables on the server.
-
-## Tips
-
-- Paste a whole invite link into the room-code box; the code is extracted for you.
-- Whoever owns the movie file taps **Take Host**, then **Stream Video File** or **Share Screen / Tab**.
-- `.mp4` (H.264 + AAC) or `.webm` give full browser sound. For `.mkv` with AC3/DTS audio, play it
-  in VLC and share your screen with system audio.
-- Shortcuts: `Space`/`K` play-pause, `←`/`→` seek 10s, `M` mic, `C` chat, `F` fullscreen.
-- Your name, mic choice and volume settings are remembered in this browser.
-
 ## Privacy note (static / MQTT mode)
 
-Signaling uses **public** brokers and the room code is part of the topic name. Treat a room code
-like a casual password: anyone who knows or guesses it can join the room and see its chat. For
-private screenings use a long, random code, or run Socket.IO mode on your own server.
+Signaling uses **public** brokers and the room code is part of the topic name. Treat a room code like
+a casual password: anyone who knows or guesses it can join and see the chat. Generated codes are
+random (about 8.5×10¹¹ combinations) so they can't be guessed in practice; don't post them publicly.
+For private screenings you can also run Socket.IO mode on your own server.
+
+## Known limitations
+
+- Chat history for late joiners uses retained MQTT messages (best effort): public brokers don't
+  guarantee retention, and two people sending at the same instant can briefly share a history slot.
+- Opus DTX/FEC voice tuning applies only if the remote browser honors the SDP line (Chrome, Edge,
+  Firefox and Safari do).

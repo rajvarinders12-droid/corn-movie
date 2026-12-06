@@ -5,13 +5,26 @@ import {
   parseRoomInput,
   REACTION_EMOJIS,
 } from './transport.js';
+import {
+  buildMicConstraints,
+  computeRmsDb,
+  createSpeakingDetector,
+  levelToMeter,
+  pickFallbackDevice,
+  tuneVoiceSdp,
+  VOICE_MAX_BITRATE_BPS,
+} from './voice-utils.js';
+import { linkify, mentionsName, shouldGroup, typingLabel } from './chat-utils.js';
+import { fetchRemoteIceServers, hasRelayServer, mergeIceServers, probeRelay } from './network-utils.js';
 
 const lobbyView = document.getElementById('lobbyView');
 const partyView = document.getElementById('partyView');
 const joinForm = document.getElementById('joinForm');
 const nameInput = document.getElementById('nameInput');
 const roomInput = document.getElementById('roomInput');
-const generateRoomBtn = document.getElementById('generateRoomBtn');
+const createPartyBtn = document.getElementById('createPartyBtn');
+const copyFfmpegBtn = document.getElementById('copyFfmpegBtn');
+const waitingHelp = document.getElementById('waitingHelp');
 const joinMicCheckbox = document.getElementById('joinMicCheckbox');
 const lobbyError = document.getElementById('lobbyError');
 const joinBtn = document.getElementById('joinBtn');
@@ -74,6 +87,10 @@ const connectionBadge = document.getElementById('connectionBadge');
 const reactionBar = document.getElementById('reactionBar');
 const reactionLayer = document.getElementById('reactionLayer');
 const toastContainer = document.getElementById('toastContainer');
+const micDeviceSelect = document.getElementById('micDeviceSelect');
+const micMeterFill = document.getElementById('micMeterFill');
+const typingIndicator = document.getElementById('typingIndicator');
+const chatSoundBtn = document.getElementById('chatSoundBtn');
 
 const state = {
   socket: null,
@@ -89,7 +106,16 @@ const state = {
   micEnabled: false,
   micAnalyserCtx: null,
   micCheckTimer: null,
+  micSrcNode: null,
+  micAnalyserNode: null,
+  micDeviceId: '',
   localSpeaking: false,
+  chatSound: true,
+  soundLocked: false, // browser refused unmuted autoplay; video plays muted until a tap
+  viewerVideoReady: false,
+  streamConnectFailed: false,
+  relayConfigured: false,
+  relayStatus: 'unknown', // 'unknown' | 'ok' | 'none' | 'dead'
 
   // Movie stream (Host -> Viewers)
   streamPeers: new Map(),
@@ -143,13 +169,16 @@ function formatTime(seconds) {
   return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
 }
 
-function showWarning(message) {
+function showWarning(message, { copyText = '' } = {}) {
   soundWarningText.textContent = message;
+  copyFfmpegBtn.hidden = !copyText;
+  copyFfmpegBtn.dataset.copy = copyText;
   soundWarningBanner.hidden = false;
 }
 
 function hideWarning() {
   soundWarningBanner.hidden = true;
+  copyFfmpegBtn.hidden = true;
 }
 
 /* ==================== UX helpers: toasts, prefs, status, reactions ==================== */
@@ -159,6 +188,42 @@ const BASE_TITLE = document.title;
 let hiddenUnread = 0;
 let lastConnKind = null;
 let wakeLock = null;
+
+// Push-to-talk (hold V)
+let pttHeld = false;
+let pttPrev = false;
+let pttStartPromise = null;
+
+// Smooth ducking
+const DUCK_LEVEL = 0.45;
+const DUCK_HOLD_MS = 600;
+const DUCK_ATTACK_TC = 0.08;
+const DUCK_RELEASE_TC = 0.5;
+let duckHoldUntil = 0;
+let duckHoldTimer = null;
+let lastDuckFactor = 1;
+let viewerVolTimer = null;
+let viewerVolTarget = 1;
+let viewerVolTc = 0.1;
+
+// Chat rendering / sending state
+const renderedMsgIds = new Set();
+const pendingChat = new Map(); // clientId -> { el, text, timer }
+let lastRenderedMsg = null;
+const typingMap = new Map(); // participantId -> { name, expiresAt }
+let typingRenderTimer = null;
+let typingIdleTimer = null;
+let lastTypingSentAt = 0;
+let iAmTyping = false;
+const CHAT_ACK_TIMEOUT_MS = 8000;
+const TYPING_SEND_INTERVAL_MS = 2000;
+const TYPING_IDLE_MS = 3000;
+const TYPING_EXPIRY_MS = 5000;
+
+// Remote voice <audio> elements the browser refused to autoplay (iOS Safari especially)
+const blockedAudio = new Set();
+let audioHintShown = false;
+let relayWarned = false;
 
 function loadPrefs() {
   try {
@@ -178,6 +243,8 @@ function savePrefs() {
         movieVolume: state.movieVolume,
         voiceVolume: state.voiceVolume,
         autoDuck: state.autoDuck,
+        micDeviceId: state.micDeviceId,
+        chatSound: state.chatSound,
       })
     );
   } catch {
@@ -197,11 +264,18 @@ function showToast(text, kind = 'info', ms = 3200) {
   }, ms);
 }
 
+let joiningVia = 'join'; // which button started the join: 'create' | 'join'
+
 function setJoining(joining, label) {
+  const active = joiningVia === 'create' ? createPartyBtn : joinBtn;
+  createPartyBtn.disabled = joining;
   joinBtn.disabled = joining;
-  joinBtn.classList.toggle('is-loading', joining);
   joinForm.classList.toggle('is-joining', joining);
-  joinBtn.textContent = joining ? label || 'Joining...' : 'Join Watch Party';
+  for (const btn of [createPartyBtn, joinBtn]) {
+    const isActive = joining && btn === active;
+    btn.classList.toggle('is-loading', isActive);
+    btn.textContent = isActive ? label || 'Joining...' : btn.dataset.label;
+  }
 }
 
 function updateDocTitle() {
@@ -210,7 +284,7 @@ function updateDocTitle() {
     return;
   }
   const prefix = hiddenUnread > 0 ? `(${hiddenUnread}) ` : '';
-  document.title = `${prefix}Room ${state.roomId} - Movie Gang`;
+  document.title = `${prefix}Room ${state.roomId} - DDfans`;
 }
 
 function applyConnectionState(kind) {
@@ -321,17 +395,67 @@ function someoneIsSpeaking() {
   return false;
 }
 
+function currentDuckFactor() {
+  if (!state.autoDuck) return 1;
+  const now = performance.now();
+  if (someoneIsSpeaking()) {
+    duckHoldUntil = now + DUCK_HOLD_MS;
+    return DUCK_LEVEL;
+  }
+  if (now < duckHoldUntil) {
+    // Keep ducked a moment after the last speaker stops, then release smoothly
+    clearTimeout(duckHoldTimer);
+    duckHoldTimer = setTimeout(applyEffectiveMovieVolume, duckHoldUntil - now + 20);
+    return DUCK_LEVEL;
+  }
+  return 1;
+}
+
+function rampViewerVolume(target, timeConstantS) {
+  viewerVolTarget = target;
+  viewerVolTc = timeConstantS;
+  if (viewerVolTimer) return;
+  let last = performance.now();
+  viewerVolTimer = setInterval(() => {
+    const now = performance.now();
+    const dt = (now - last) / 1000;
+    last = now;
+    const current = movieVideo.volume;
+    const next = current + (viewerVolTarget - current) * (1 - Math.exp(-dt / viewerVolTc));
+    if (Math.abs(viewerVolTarget - next) < 0.01) {
+      movieVideo.volume = viewerVolTarget;
+      clearInterval(viewerVolTimer);
+      viewerVolTimer = null;
+    } else {
+      movieVideo.volume = Math.max(0, Math.min(1, next));
+    }
+  }, 40);
+}
+
 function applyEffectiveMovieVolume() {
   const base = state.movieMuted ? 0 : state.movieVolume;
-  const duckFactor = state.autoDuck && someoneIsSpeaking() ? 0.45 : 1;
-  const effective = Math.max(0, Math.min(1, base * duckFactor));
+  const duck = currentDuckFactor();
+  const effective = Math.max(0, Math.min(1, base * duck));
+
+  // Smooth only when ducking changes; a user dragging the slider must feel instant
+  const duckChanged = duck !== lastDuckFactor;
+  lastDuckFactor = duck;
+  const timeConstant = duckChanged ? (duck < 1 ? DUCK_ATTACK_TC : DUCK_RELEASE_TC) : 0.02;
 
   if (isHost() && state.hostLocalGain && state.audioCtx) {
     const targetGain = state.sourceMode === 'tab' ? 0 : effective;
-    state.hostLocalGain.gain.setTargetAtTime(targetGain, state.audioCtx.currentTime, 0.08);
+    state.hostLocalGain.gain.setTargetAtTime(targetGain, state.audioCtx.currentTime, timeConstant);
   } else {
-    movieVideo.volume = effective;
-    movieVideo.muted = effective === 0 && state.movieMuted;
+    movieVideo.muted = state.soundLocked || (effective === 0 && state.movieMuted);
+    if (duckChanged) {
+      rampViewerVolume(effective, timeConstant);
+    } else {
+      if (viewerVolTimer) {
+        clearInterval(viewerVolTimer);
+        viewerVolTimer = null;
+      }
+      movieVideo.volume = effective;
+    }
   }
 
   movieMuteBtn.textContent = state.movieMuted || state.movieVolume === 0 ? 'Muted' : 'Movie';
@@ -369,18 +493,42 @@ function tuneStreamSdp(sdp, maxBitrateBps = state.streamMaxBitrate) {
   return tuned;
 }
 
-async function fetchIceServers() {
-  try {
-    const res = await fetch('./api/ice-config');
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-        state.iceServers = [...data.iceServers, ...getIceServers()];
-      }
-    }
-  } catch {
-    // Fallback to default STUN already in state
+/**
+ * STUN is built in. TURN relays come from the site's own /api/ice (credentials live in server env
+ * vars, never in the repo). Runs for every transport mode, not just Socket.IO.
+ */
+async function loadIceServers() {
+  const remote = await fetchRemoteIceServers((url, init) => fetch(url, init));
+  state.iceServers = mergeIceServers(remote, getIceServers());
+  state.relayConfigured = hasRelayServer(state.iceServers);
+}
+
+function relayAdvice() {
+  if (state.relayStatus === 'ok') {
+    return 'Even the relay server could not connect the video. Ask the host to check their internet and rejoin.';
   }
+  return "Your network (or the host's) blocks direct video connections, and this site has no working relay (TURN) server. Try switching between Wi-Fi and mobile data, or ask the site owner to add a TURN server (see README).";
+}
+
+/** Tell people up front, instead of letting them stare at a black screen. */
+function checkRelayInBackground() {
+  if (!state.relayConfigured) {
+    state.relayStatus = 'none';
+  } else {
+    probeRelay(state.iceServers, window.RTCPeerConnection).then(({ relay }) => {
+      state.relayStatus = relay ? 'ok' : 'dead';
+      if (!relay) warnAboutRelay('The relay (TURN) server did not respond.');
+    });
+    return;
+  }
+  warnAboutRelay('No relay (TURN) server is set up.');
+}
+
+function warnAboutRelay(reason) {
+  console.warn(`[network] ${reason} Friends on mobile data or strict Wi-Fi may get a black screen or no voice.`);
+  if (relayWarned) return;
+  relayWarned = true;
+  showToast(`${reason} Friends on mobile data or strict Wi-Fi may see a black screen or hear no voice.`, 'warn', 8000);
 }
 
 /* ==================== UI Rendering ==================== */
@@ -455,70 +603,324 @@ function updateRoleUI() {
 }
 
 function updateWaitingVisibility() {
-  const hasVideo = isHost() ? state.streamActive : Boolean(state.viewerRemoteStream && state.streamActive);
+  if (!state.viewerRemoteStream) {
+    state.viewerVideoReady = false;
+    state.streamConnectFailed = false;
+  }
+  // A viewer only has "video" once frames are actually flowing, not merely once tracks negotiated
+  const viewerReady = Boolean(state.viewerRemoteStream && state.streamActive && state.viewerVideoReady);
+  const hasVideo = isHost() ? state.streamActive : viewerReady;
   waitingOverlay.hidden = hasVideo;
 
-  // Host is streaming but our video track hasn't arrived yet: say so instead of "Waiting for Host"
-  const connecting = !isHost() && state.streamActive && !state.viewerRemoteStream;
+  const connecting = !isHost() && state.streamActive && !viewerReady;
   waitingOverlay.classList.toggle('is-connecting', connecting);
   let spinner = waitingOverlay.querySelector('.overlay-spinner');
   if (connecting) {
-    waitingTitle.textContent = 'Connecting to the stream...';
-    waitingSubtitle.textContent = 'The host is streaming. Hang tight while your video connects.';
-    if (!spinner) {
+    waitingTitle.textContent = state.streamConnectFailed ? "Couldn't connect the video" : 'Connecting to the stream...';
+    waitingSubtitle.textContent = state.streamConnectFailed
+      ? 'Voice and chat can still work.'
+      : 'The host is streaming. Hang tight while your video connects.';
+    waitingHelp.hidden = !state.streamConnectFailed;
+    if (state.streamConnectFailed) waitingHelp.textContent = relayAdvice();
+    if (state.streamConnectFailed) spinner?.remove();
+    else if (!spinner) {
       spinner = document.createElement('div');
       spinner.className = 'overlay-spinner';
       waitingTitle.parentElement.prepend(spinner);
     }
-  } else if (spinner) {
-    spinner.remove();
+  } else {
+    waitingHelp.hidden = true;
+    spinner?.remove();
   }
 }
 
-function appendChatMessage(msg) {
-  const item = document.createElement('div');
-  if (msg.system) {
-    item.className = 'chat-msg system';
-    item.textContent = msg.text;
-  } else {
-    const isSelf = msg.senderId === state.selfId;
-    item.className = `chat-msg${isSelf ? ' self' : ''}`;
+function selfDisplayName() {
+  return state.participants.get(state.selfId)?.name || nameInput.value.trim();
+}
 
+function formatChatTime(ts) {
+  return new Date(ts || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/** Message text -> DOM nodes. Never innerHTML: text is inserted as text nodes, links as safe <a>. */
+function buildChatText(text) {
+  const body = document.createElement('div');
+  body.className = 'chat-text';
+  for (const seg of linkify(text)) {
+    if (seg.type === 'link') {
+      const a = document.createElement('a');
+      a.href = seg.href;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = seg.text;
+      body.appendChild(a);
+    } else {
+      body.appendChild(document.createTextNode(seg.text));
+    }
+  }
+  return body;
+}
+
+function buildChatBubble(msg, { isSelf, grouped, mention }) {
+  const item = document.createElement('div');
+  item.className = `chat-msg${isSelf ? ' self' : ''}${grouped ? ' grouped' : ''}${mention ? ' mention' : ''}`;
+  if (msg.id) item.dataset.msgId = msg.id;
+
+  if (!grouped) {
     const meta = document.createElement('div');
     meta.className = 'chat-meta';
-
     const sender = document.createElement('span');
     sender.className = 'chat-sender';
     sender.textContent = isSelf ? `${msg.senderName} (You)` : msg.senderName;
-
     const time = document.createElement('span');
-    const date = new Date(msg.timestamp || Date.now());
-    time.textContent = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-    meta.appendChild(sender);
-    meta.appendChild(time);
-
-    const body = document.createElement('div');
-    body.textContent = msg.text;
-
+    time.textContent = formatChatTime(msg.timestamp);
+    meta.append(sender, time);
     item.appendChild(meta);
-    item.appendChild(body);
+  }
+  item.appendChild(buildChatText(msg.text));
+  return item;
+}
+
+function playChatBlip() {
+  const ctx = state.audioCtx;
+  if (!ctx || ctx.state !== 'running') return;
+  const t0 = ctx.currentTime;
+  [[880, 0], [1175, 0.09]].forEach(([freq, offset]) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.0001, t0 + offset);
+    gain.gain.exponentialRampToValueAtTime(0.05, t0 + offset + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + offset + 0.13);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(t0 + offset);
+    osc.stop(t0 + offset + 0.15);
+  });
+}
+
+function updateChatSoundBtn() {
+  chatSoundBtn.textContent = state.chatSound ? 'Sound: On' : 'Sound: Off';
+  chatSoundBtn.setAttribute('aria-pressed', String(state.chatSound));
+  chatSoundBtn.title = state.chatSound ? 'New-message sound is on' : 'New-message sound is off';
+}
+
+function scrollChatToBottom() {
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+/**
+ * Render one chat message. `silent` is used for history replayed to a late joiner: it must not
+ * beep, count as unread, or pop toasts.
+ */
+function appendChatMessage(msg, { silent = false } = {}) {
+  if (!msg || typeof msg.text !== 'string') return;
+
+  if (msg.system) {
+    const item = document.createElement('div');
+    item.className = 'chat-msg system';
+    item.textContent = msg.text;
+    chatMessages.appendChild(item);
+    lastRenderedMsg = msg;
+    scrollChatToBottom();
+    return;
   }
 
-  chatMessages.appendChild(item);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
+  // Echo of a message we already show: confirm the pending bubble instead of adding a second
+  if (msg.clientId && pendingChat.has(msg.clientId)) {
+    if (msg.id) renderedMsgIds.add(msg.id);
+    markChatSent(msg.clientId, msg);
+    return;
+  }
+  if (msg.id && renderedMsgIds.has(msg.id)) return;
+  if (msg.id) renderedMsgIds.add(msg.id);
 
-  if (document.hidden && !msg.system && msg.senderId !== state.selfId) {
+  const isSelf = msg.senderId === state.selfId;
+  const mention = !isSelf && mentionsName(msg.text, selfDisplayName());
+  const grouped = shouldGroup(lastRenderedMsg, msg);
+  chatMessages.appendChild(buildChatBubble(msg, { isSelf, grouped, mention }));
+  lastRenderedMsg = msg;
+
+  // They sent a message, so they are obviously done typing
+  if (typingMap.delete(msg.senderId)) renderTypingIndicator();
+
+  const stick = chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight < 140;
+  if (stick || isSelf) scrollChatToBottom();
+
+  if (silent || isSelf) return;
+
+  if (document.hidden) {
     hiddenUnread += 1;
     updateDocTitle();
   }
-
-  if (!state.chatOpen && !msg.system && msg.senderId !== state.selfId) {
+  if (!state.chatOpen) {
     state.unreadCount += 1;
     unreadBadge.textContent = String(state.unreadCount);
     unreadBadge.hidden = false;
     showChatToast(msg.senderName, msg.text);
   }
+  if (state.chatSound && (document.hidden || !state.chatOpen || mention)) playChatBlip();
+}
+
+/* ---- sending: optimistic bubble -> sent / failed(+retry) ---- */
+
+function newClientId() {
+  return `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function setBubbleStatus(el, status) {
+  el.classList.toggle('pending', status === 'pending');
+  el.classList.toggle('failed', status === 'failed');
+  el.querySelector('.chat-status')?.remove();
+  if (status === 'sent') return;
+
+  const line = document.createElement('div');
+  line.className = 'chat-status';
+  if (status === 'pending') {
+    line.textContent = 'Sending...';
+  } else {
+    line.textContent = 'Not sent ';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'retry-btn';
+    retry.textContent = 'Retry';
+    retry.addEventListener('click', () => retryChat(el.dataset.clientId));
+    line.appendChild(retry);
+  }
+  el.appendChild(line);
+}
+
+function markChatSent(clientId, serverMsg) {
+  const entry = pendingChat.get(clientId);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  pendingChat.delete(clientId);
+  if (serverMsg?.id) {
+    renderedMsgIds.add(serverMsg.id);
+    entry.el.dataset.msgId = serverMsg.id;
+  }
+  setBubbleStatus(entry.el, 'sent');
+}
+
+function markChatFailed(clientId) {
+  const entry = pendingChat.get(clientId);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  entry.timer = null;
+  setBubbleStatus(entry.el, 'failed');
+}
+
+function emitChat(clientId) {
+  const entry = pendingChat.get(clientId);
+  if (!entry || !state.socket) {
+    markChatFailed(clientId);
+    return;
+  }
+  clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => markChatFailed(clientId), CHAT_ACK_TIMEOUT_MS);
+  state.socket.emit('chat-message', { text: entry.text, clientId }, (res) => {
+    if (!pendingChat.has(clientId)) return;
+    if (res?.ok) markChatSent(clientId, res.message);
+    else markChatFailed(clientId);
+  });
+}
+
+function retryChat(clientId) {
+  const entry = pendingChat.get(clientId);
+  if (!entry) return;
+  setBubbleStatus(entry.el, 'pending');
+  emitChat(clientId); // same clientId: the server/transport dedupes if it actually got through
+}
+
+function canSendChat() {
+  if (!state.socket) return false;
+  if (lastConnKind === 'offline' || lastConnKind === 'reconnecting') {
+    showToast("You're offline. Your message wasn't sent.", 'warn');
+    return false;
+  }
+  return true;
+}
+
+function sendChatMessage(rawText) {
+  const text = rawText.trim();
+  if (!text || !canSendChat()) return false;
+
+  const clientId = newClientId();
+  const msg = {
+    senderId: state.selfId,
+    senderName: selfDisplayName() || 'You',
+    text: text.slice(0, 500),
+    timestamp: Date.now(),
+  };
+  const grouped = shouldGroup(lastRenderedMsg, msg);
+  const el = buildChatBubble(msg, { isSelf: true, grouped, mention: false });
+  el.dataset.clientId = clientId;
+  chatMessages.appendChild(el);
+  lastRenderedMsg = msg;
+  pendingChat.set(clientId, { el, text: msg.text, timer: null });
+  setBubbleStatus(el, 'pending');
+  scrollChatToBottom();
+  emitChat(clientId);
+  return true;
+}
+
+/* ---- typing indicator ---- */
+
+function sendTyping(typing) {
+  if (!state.socket) return;
+  iAmTyping = typing;
+  if (typing) lastTypingSentAt = Date.now();
+  state.socket.emit('typing', { typing });
+}
+
+function onChatInput() {
+  if (!chatInput.value.trim()) {
+    if (iAmTyping) sendTyping(false);
+    clearTimeout(typingIdleTimer);
+    return;
+  }
+  if (!iAmTyping || Date.now() - lastTypingSentAt >= TYPING_SEND_INTERVAL_MS) sendTyping(true);
+  clearTimeout(typingIdleTimer);
+  typingIdleTimer = setTimeout(() => {
+    if (iAmTyping) sendTyping(false);
+  }, TYPING_IDLE_MS);
+}
+
+function stopTyping() {
+  clearTimeout(typingIdleTimer);
+  if (iAmTyping) sendTyping(false);
+}
+
+function renderTypingIndicator() {
+  const now = Date.now();
+  for (const [id, entry] of typingMap) {
+    if (entry.expiresAt <= now) typingMap.delete(id);
+  }
+  typingIndicator.textContent = typingLabel(Array.from(typingMap.values()).map((e) => e.name));
+  clearTimeout(typingRenderTimer);
+  if (typingMap.size > 0) {
+    const next = Math.min(...Array.from(typingMap.values()).map((e) => e.expiresAt));
+    typingRenderTimer = setTimeout(renderTypingIndicator, Math.max(50, next - now + 30));
+  }
+}
+
+function handleParticipantTyping({ participantId, name, typing }) {
+  if (!participantId || participantId === state.selfId) return;
+  if (typing) typingMap.set(participantId, { name: name || 'Someone', expiresAt: Date.now() + TYPING_EXPIRY_MS });
+  else typingMap.delete(participantId);
+  renderTypingIndicator();
+}
+
+function resetChatState() {
+  renderedMsgIds.clear();
+  for (const entry of pendingChat.values()) clearTimeout(entry.timer);
+  pendingChat.clear();
+  lastRenderedMsg = null;
+  typingMap.clear();
+  clearTimeout(typingRenderTimer);
+  clearTimeout(typingIdleTimer);
+  iAmTyping = false;
+  typingIndicator.textContent = '';
 }
 
 function showChatToast(sender, text) {
@@ -549,52 +951,188 @@ function setChatOpen(open) {
 
 /* ==================== Mic / Voice WebRTC ==================== */
 
+async function getMicStream(deviceId) {
+  try {
+    return await navigator.mediaDevices.getUserMedia(buildMicConstraints(deviceId));
+  } catch (err) {
+    // A remembered device that was unplugged / renamed must not lock the user out of voice
+    if (deviceId && (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError')) {
+      state.micDeviceId = '';
+      return navigator.mediaDevices.getUserMedia(buildMicConstraints(''));
+    }
+    throw err;
+  }
+}
+
+function adoptMicStream(stream) {
+  state.localMicStream = stream;
+  const track = stream.getAudioTracks()[0];
+  const actualId = track?.getSettings?.().deviceId;
+  if (actualId) state.micDeviceId = actualId;
+  track?.addEventListener('ended', () => handleMicTrackEnded(track));
+  startMicSpeakingDetector(stream);
+}
+
 async function startLocalMic() {
   if (state.localMicStream) return state.localMicStream;
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    },
-    video: false,
-  });
-  state.localMicStream = stream;
-  startMicSpeakingDetector(stream);
+  const stream = await getMicStream(state.micDeviceId);
+  adoptMicStream(stream);
+  refreshMicDevices(); // labels are only available after permission is granted
   return stream;
 }
 
+function stopMicSpeakingDetector() {
+  if (state.micCheckTimer) {
+    clearInterval(state.micCheckTimer);
+    state.micCheckTimer = null;
+  }
+  try {
+    state.micSrcNode?.disconnect();
+    state.micAnalyserNode?.disconnect();
+  } catch {
+    // already disconnected
+  }
+  state.micSrcNode = null;
+  state.micAnalyserNode = null;
+  setMeterLevel(0);
+}
+
+function setMeterLevel(fraction) {
+  const pct = Math.round(Math.max(0, Math.min(1, fraction)) * 100);
+  micMeterFill.style.width = `${pct}%`;
+  micMeterFill.dataset.level = pct > 85 ? 'hot' : pct > 60 ? 'warm' : 'ok';
+}
+
 function startMicSpeakingDetector(stream) {
+  stopMicSpeakingDetector();
   const ctx = ensureAudioContext();
-  if (!ctx || state.micCheckTimer) return;
+  if (!ctx) return;
   try {
     const src = ctx.createMediaStreamSource(stream);
     const analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
-    src.connect(analyser);
-    const buf = new Uint8Array(analyser.frequencyBinCount);
+    analyser.fftSize = 1024;
+    src.connect(analyser); // analysis only: never routed to the speakers (no echo)
+    state.micSrcNode = src;
+    state.micAnalyserNode = analyser;
+    const buf = new Uint8Array(analyser.fftSize);
+    const detector = createSpeakingDetector();
 
     state.micCheckTimer = setInterval(() => {
-      if (!state.micEnabled) {
-        if (state.localSpeaking) {
-          state.localSpeaking = false;
-          updateSelfSpeaking(false);
-        }
-        return;
-      }
-      analyser.getByteFrequencyData(buf);
-      let sum = 0;
-      for (let i = 0; i < buf.length; i += 1) sum += buf[i];
-      const avg = sum / buf.length;
-      const speakingNow = avg > 14;
+      analyser.getByteTimeDomainData(buf);
+      const db = computeRmsDb(buf);
+      setMeterLevel(state.micEnabled ? levelToMeter(db) : 0);
+
+      let speakingNow = false;
+      if (state.micEnabled) speakingNow = detector.update(db, performance.now());
+      else detector.reset();
+
       if (speakingNow !== state.localSpeaking) {
         state.localSpeaking = speakingNow;
         updateSelfSpeaking(speakingNow);
       }
-    }, 150);
+    }, 60);
   } catch {
-    // Speaking indicator is optional
+    // Speaking indicator / meter are optional
   }
+}
+
+/* ---- microphone device picker ---- */
+
+async function refreshMicDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const inputs = devices.filter((d) => d.kind === 'audioinput' && d.deviceId);
+    micDeviceSelect.textContent = '';
+    inputs.forEach((d, idx) => {
+      const opt = document.createElement('option');
+      opt.value = d.deviceId;
+      opt.textContent = d.label || `Microphone ${idx + 1}`;
+      micDeviceSelect.appendChild(opt);
+    });
+    if (inputs.some((d) => d.deviceId === state.micDeviceId)) micDeviceSelect.value = state.micDeviceId;
+    micDeviceSelect.hidden = inputs.length < 2; // a picker with one choice is just clutter
+  } catch {
+    // enumerateDevices can fail in locked-down contexts
+  }
+}
+
+async function switchMicDevice(deviceId) {
+  const wasEnabled = state.micEnabled;
+  let stream;
+  try {
+    stream = await getMicStream(deviceId);
+  } catch {
+    showToast('Could not switch microphone.', 'warn');
+    refreshMicDevices();
+    return false;
+  }
+  const old = state.localMicStream;
+  adoptMicStream(stream);
+  stream.getAudioTracks().forEach((t) => {
+    t.enabled = wasEnabled;
+  });
+  for (const peerId of state.voicePeers.keys()) attachMicToVoicePeer(peerId); // replaceTrack
+  old?.getTracks().forEach((t) => t.stop());
+  refreshMicDevices();
+  savePrefs();
+  return true;
+}
+
+async function handleMicTrackEnded(track) {
+  if (state.localMicStream?.getAudioTracks()[0] !== track) return; // an old, replaced track
+  let fallbackId = '';
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    fallbackId = pickFallbackDevice(devices, state.micDeviceId);
+  } catch {
+    // fall through to "mic off"
+  }
+  if (fallbackId && (await switchMicDevice(fallbackId))) {
+    const label = micDeviceSelect.selectedOptions[0]?.textContent || 'another microphone';
+    showToast(`Mic disconnected, switched to ${label}`, 'warn', 4500);
+    return;
+  }
+  state.localMicStream?.getTracks().forEach((t) => t.stop());
+  state.localMicStream = null;
+  stopMicSpeakingDetector();
+  await setMicEnabled(false);
+  showToast('Mic disconnected.', 'warn', 4500);
+}
+
+navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+  refreshMicDevices();
+});
+
+function updateMicButtonUI() {
+  if (pttHeld) micToggleBtn.textContent = 'Talking (V)';
+  else micToggleBtn.textContent = state.micEnabled ? 'Mic: On' : 'Mic: Off';
+  micToggleBtn.classList.toggle('mic-on', state.micEnabled);
+  micToggleBtn.classList.toggle('mic-off', !state.micEnabled);
+  micToggleBtn.classList.toggle('ptt-active', pttHeld);
+  micToggleBtn.setAttribute('aria-pressed', String(state.micEnabled));
+}
+
+/* ---- push-to-talk: hold V ---- */
+
+async function pttStart() {
+  if (pttHeld) return;
+  pttHeld = true;
+  pttPrev = state.micEnabled;
+  updateMicButtonUI();
+  if (!pttPrev) {
+    pttStartPromise = setMicEnabled(true);
+    await pttStartPromise;
+  }
+}
+
+async function pttEnd() {
+  if (!pttHeld) return;
+  pttHeld = false;
+  await pttStartPromise; // key released while the mic was still starting up
+  pttStartPromise = null;
+  if (!pttPrev && state.micEnabled) await setMicEnabled(false);
+  else updateMicButtonUI();
 }
 
 function updateSelfSpeaking(speaking) {
@@ -604,13 +1142,6 @@ function updateSelfSpeaking(speaking) {
     renderParticipants();
   }
   state.socket?.emit('speaking-state', { speaking });
-}
-
-function updateMicButtonUI() {
-  micToggleBtn.textContent = state.micEnabled ? 'Mic: On' : 'Mic: Off';
-  micToggleBtn.classList.toggle('mic-on', state.micEnabled);
-  micToggleBtn.classList.toggle('mic-off', !state.micEnabled);
-  micToggleBtn.setAttribute('aria-pressed', String(state.micEnabled));
 }
 
 async function setMicEnabled(enable) {
@@ -653,6 +1184,50 @@ async function setMicEnabled(enable) {
   state.socket?.emit('mic-state', { micEnabled: state.micEnabled });
 }
 
+function tuneVoiceSender(sender) {
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+    params.encodings[0].maxBitrate = VOICE_MAX_BITRATE_BPS;
+    params.encodings[0].networkPriority = 'high';
+    params.encodings[0].priority = 'high';
+    sender.setParameters(params).catch(() => {});
+  } catch {
+    // Not supported before negotiation / by this browser: defaults are fine
+  }
+}
+
+function tuneAllVoiceSenders(pc) {
+  pc.getSenders().forEach((sender) => {
+    if (sender.track?.kind === 'audio') tuneVoiceSender(sender);
+  });
+}
+
+function playRemoteAudio(el) {
+  el.play().then(
+    () => blockedAudio.delete(el),
+    () => {
+      blockedAudio.add(el);
+      if (!audioHintShown) {
+        audioHintShown = true;
+        showToast('Tap anywhere to hear your friends.', 'warn', 5000);
+      }
+    }
+  );
+}
+
+function unlockBlockedAudio() {
+  if (state.audioCtx?.state === 'suspended') state.audioCtx.resume().catch(() => {});
+  if (state.soundLocked && !isHost()) ensureViewerPlayback();
+  if (blockedAudio.size === 0) return;
+  ensureAudioContext();
+  for (const el of Array.from(blockedAudio)) playRemoteAudio(el);
+}
+// Touch screens only grant "user activation" on pointerup/touchend, mouse on pointerdown
+for (const evt of ['pointerdown', 'pointerup', 'touchend', 'keydown']) {
+  document.addEventListener(evt, unlockBlockedAudio, true);
+}
+
 function getOrCreateVoicePeer(peerId) {
   let entry = state.voicePeers.get(peerId);
   if (entry) return entry;
@@ -665,19 +1240,28 @@ function getOrCreateVoicePeer(peerId) {
     isSettingRemoteAnswerPending: false,
     pendingCandidates: [],
     audioEl: null,
+    descVersion: 0, // bumped whenever a remote description starts being applied
   };
   state.voicePeers.set(peerId, entry);
 
   if (state.localMicStream) {
     state.localMicStream.getAudioTracks().forEach((track) => {
-      pc.addTrack(track, state.localMicStream);
+      tuneVoiceSender(pc.addTrack(track, state.localMicStream));
     });
   }
 
   pc.onnegotiationneeded = async () => {
     try {
       entry.makingOffer = true;
-      await pc.setLocalDescription();
+      const versionAtStart = entry.descVersion;
+      const offer = await pc.createOffer();
+      // The other side's offer may have arrived while we were creating ours (both people joined at
+      // the same moment). Applying our now-stale offer would leave one direction without audio, so
+      // drop it: the browser fires negotiationneeded again once we are stable.
+      if (pc.signalingState !== 'stable' || entry.descVersion !== versionAtStart) return;
+      offer.sdp = tuneVoiceSdp(offer.sdp);
+      await pc.setLocalDescription(offer);
+      tuneAllVoiceSenders(pc);
       state.socket?.emit('webrtc-signal', {
         targetId: peerId,
         channel: 'voice',
@@ -711,11 +1295,16 @@ function getOrCreateVoicePeer(peerId) {
       entry.audioEl = audioEl;
     }
     audioEl.srcObject = streams[0] || new MediaStream([track]);
-    audioEl.play().catch(() => {});
+    playRemoteAudio(audioEl);
   };
 
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'failed') {
+      if (!entry.failureReported) {
+        entry.failureReported = true;
+        const name = state.participants.get(peerId)?.name || 'a friend';
+        showToast(`Voice link to ${name} failed. Their network may block peer-to-peer.`, 'warn', 6000);
+      }
       pc.restartIce?.();
     }
   };
@@ -731,9 +1320,9 @@ function attachMicToVoicePeer(peerId) {
 
   const existingSender = entry.pc.getSenders().find((s) => s.track?.kind === 'audio');
   if (existingSender) {
-    existingSender.replaceTrack(track).catch(() => {});
+    existingSender.replaceTrack(track).then(() => tuneVoiceSender(existingSender)).catch(() => {});
   } else {
-    entry.pc.addTrack(track, state.localMicStream);
+    tuneVoiceSender(entry.pc.addTrack(track, state.localMicStream));
   }
 }
 
@@ -815,17 +1404,57 @@ function getOrCreateStreamPeer(peerId) {
     }
   };
 
+  pc.oniceconnectionstatechange = () => handleStreamIceState(peerId, entry);
+
   return entry;
 }
 
+/** A video link that stays in "checking" or fails means the network blocks P2P: say so. */
+function handleStreamIceState(peerId, entry) {
+  const st = entry.pc.iceConnectionState;
+  clearTimeout(entry.iceTimer);
+  if (st === 'connected' || st === 'completed') return;
+  if (st === 'failed') {
+    reportStreamFailure(peerId);
+    return;
+  }
+  if (st === 'new' || st === 'checking' || st === 'disconnected') {
+    entry.iceTimer = setTimeout(() => {
+      const now = entry.pc.iceConnectionState;
+      if (now !== 'connected' && now !== 'completed') reportStreamFailure(peerId);
+    }, 12000);
+  }
+}
+
+function reportStreamFailure(peerId) {
+  if (isHost()) {
+    const name = state.participants.get(peerId)?.name || 'a friend';
+    const entry = state.streamPeers.get(peerId);
+    if (entry && !entry.failureReported) {
+      entry.failureReported = true;
+      showToast(`Couldn't connect video to ${name}. Their network may block peer-to-peer; a relay (TURN) server is needed.`, 'warn', 7000);
+    }
+    return;
+  }
+  if (state.viewerVideoReady) return;
+  state.streamConnectFailed = true;
+  updateWaitingVisibility();
+}
+
 async function ensureViewerPlayback() {
+  ensureAudioContext();
   try {
-    ensureAudioContext();
+    state.soundLocked = false;
     movieVideo.muted = false;
     applyEffectiveMovieVolume();
     await movieVideo.play();
     soundUnlockOverlay.hidden = true;
   } catch {
+    // The browser won't start sound without a tap (iOS always does this). Muted autoplay is always
+    // allowed, so show the picture right away and let one tap turn the sound on.
+    state.soundLocked = true;
+    movieVideo.muted = true;
+    await movieVideo.play().catch(() => {});
     soundUnlockOverlay.hidden = false;
   }
 }
@@ -916,6 +1545,7 @@ async function handleWebRtcSignal({ fromId, channel, data }) {
       if (entry.ignoreOffer) return;
 
       entry.isSettingRemoteAnswerPending = description.type === 'answer';
+      entry.descVersion = (entry.descVersion || 0) + 1;
       await pc.setRemoteDescription(description);
       entry.isSettingRemoteAnswerPending = false;
 
@@ -927,7 +1557,7 @@ async function handleWebRtcSignal({ fromId, channel, data }) {
 
       if (description.type === 'offer') {
         const answer = await pc.createAnswer();
-        if (!isVoice) answer.sdp = tuneStreamSdp(answer.sdp);
+        answer.sdp = isVoice ? tuneVoiceSdp(answer.sdp) : tuneStreamSdp(answer.sdp);
         await pc.setLocalDescription(answer);
         state.socket?.emit('webrtc-signal', {
           targetId: fromId,
@@ -1081,18 +1711,74 @@ async function startHostMovieFile(file) {
     }
   }, 1000);
 
-  // Verify the file actually produces audible sound
-  state.silentCheckTimer = setTimeout(() => {
-    if (!state.hostAudioAnalyser || movieVideo.paused || state.sourceMode !== 'file') return;
-    const data = new Uint8Array(state.hostAudioAnalyser.frequencyBinCount);
-    state.hostAudioAnalyser.getByteFrequencyData(data);
-    const total = data.reduce((acc, v) => acc + v, 0);
-    if (total === 0 && movieVideo.currentTime > 1.5) {
+  startHostAudioWatchdog(file);
+}
+
+function ffmpegFixCommand(fileName) {
+  const clean = fileName.replace(/["\\$`]/g, '');
+  const base = clean.replace(/\.[^.]+$/, '') || 'movie';
+  return `ffmpeg -i "${clean}" -map 0:v:0 -map 0:a:0 -c:v copy -c:a aac -b:a 192k -movflags +faststart "${base}-aac.mp4"`;
+}
+
+/**
+ * Listens to the movie's audio for several seconds of actual playback (a single instant sample
+ * false-alarms on quiet intros) and explains why there is no sound.
+ */
+function startHostAudioWatchdog(file) {
+  stopHostAudioWatchdog();
+  const analyser = state.hostAudioAnalyser;
+  if (!analyser) return;
+  const buf = new Uint8Array(analyser.fftSize);
+  const TICK_MS = 250;
+  const LISTEN_MS = 8000;
+  let playedMs = 0;
+  let resumedOnce = false;
+
+  state.silentCheckTimer = setInterval(() => {
+    if (state.sourceMode !== 'file') return stopHostAudioWatchdog();
+    if (movieVideo.paused || movieVideo.ended) return;
+
+    analyser.getByteTimeDomainData(buf);
+    if (computeRmsDb(buf) > -80) {
+      stopHostAudioWatchdog(); // audio is flowing: all good
+      return;
+    }
+
+    playedMs += TICK_MS;
+    if (playedMs < LISTEN_MS) return;
+
+    // Heard nothing for 8 s of playback. Work out why.
+    if (state.audioCtx && state.audioCtx.state !== 'running' && !resumedOnce) {
+      resumedOnce = true;
+      playedMs = LISTEN_MS - 3000; // give it 3 more seconds after resuming
+      state.audioCtx.resume().catch(() => {});
+      showWarning('Sound is blocked by the browser. Click anywhere on the page to enable it.');
+      return;
+    }
+
+    stopHostAudioWatchdog();
+    const decoded = movieVideo.webkitAudioDecodedByteCount; // Chrome/Edge: 0 => audio track can't be decoded
+    const command = ffmpegFixCommand(file.name);
+    if (decoded === 0) {
       showWarning(
-        'No audio signal detected (common with DDP 5.1 / AC3 / DTS inside .mkv). Either play this file in VLC and use "Share Tab / Screen (with Audio)" -> Entire Screen -> "Also share system audio", or convert the audio track to AAC (.mp4).'
+        `No sound: this file's audio format (usually Dolby DD+/AC3/DTS) can't be decoded by browsers. Fix it in seconds without re-encoding the video: convert the audio to AAC with the command below, then load the new .mp4. (Chrome on Mac can't share system audio, so converting is the reliable fix.)`,
+        { copyText: command }
+      );
+    } else {
+      showWarning(
+        'No sound detected for the last few seconds. If the movie should be playing audio, its audio track may be missing or unsupported. Converting the audio to AAC usually fixes it.',
+        { copyText: command }
       );
     }
-  }, 3000);
+  }, TICK_MS);
+}
+
+function stopHostAudioWatchdog() {
+  if (state.silentCheckTimer) {
+    clearInterval(state.silentCheckTimer);
+    clearTimeout(state.silentCheckTimer);
+    state.silentCheckTimer = null;
+  }
 }
 
 async function startHostTabShare() {
@@ -1192,9 +1878,16 @@ async function joinParty(e) {
 
   const name = nameInput.value.trim();
   const roomId = parseRoomInput(roomInput.value);
-  if (!name || !roomId) {
-    lobbyError.textContent = 'Please enter both your name and a room code.';
+  if (!name) {
+    lobbyError.textContent = 'Please enter your name first.';
     lobbyError.hidden = false;
+    nameInput.focus();
+    return;
+  }
+  if (!roomId) {
+    lobbyError.textContent = 'Enter a room code or paste an invite link, or tap "Start a New Party".';
+    lobbyError.hidden = false;
+    roomInput.focus();
     return;
   }
 
@@ -1205,10 +1898,10 @@ async function joinParty(e) {
 
   let socket;
   try {
+    // Load ICE servers BEFORE creating the transport. The transport can fire 'connect' on the very
+    // next tick, so nothing may be awaited between creating it and attaching its handlers.
+    await loadIceServers();
     socket = await createAutoTransport();
-    if (socket.mode === 'socketio') {
-      await fetchIceServers();
-    }
   } catch (err) {
     setJoining(false);
     lobbyError.textContent = err?.message || 'Failed to initialize watch party connection.';
@@ -1236,6 +1929,7 @@ async function joinParty(e) {
   socket.on('connection-state', applyConnectionState);
   socket.on('disconnect', () => applyConnectionState('reconnecting')); // Socket.IO mode
   socket.on('reaction', showFloatingReaction);
+  socket.on('participant-typing', handleParticipantTyping);
 
   socket.on('connect', () => {
     socket.emit(
@@ -1261,6 +1955,7 @@ async function joinParty(e) {
         savePrefs();
         applyConnectionState('online');
         acquireWakeLock();
+        checkRelayInBackground();
 
         state.roomId = res.roomId;
         state.selfId = res.selfId;
@@ -1283,7 +1978,8 @@ async function joinParty(e) {
         updateDocTitle();
 
         chatMessages.innerHTML = '';
-        (res.chatHistory || []).forEach(appendChatMessage);
+        resetChatState();
+        (res.chatHistory || []).forEach((m) => appendChatMessage(m, { silent: true }));
 
         renderParticipants();
         updateRoleUI();
@@ -1321,6 +2017,7 @@ async function joinParty(e) {
   });
 
   socket.on('participant-left', ({ participantId, hostId, hostChanged, participants, systemMessage }) => {
+    if (typingMap.delete(participantId)) renderTypingIndicator();
     closeVoicePeer(participantId);
     closeStreamPeer(participantId);
 
@@ -1429,10 +2126,19 @@ function applyViewerMediaState(mediaState) {
 
 function leaveParty() {
   stopHostStream({ notify: false });
-  if (state.micCheckTimer) {
-    clearInterval(state.micCheckTimer);
-    state.micCheckTimer = null;
+  pttHeld = false;
+  pttPrev = false;
+  pttStartPromise = null;
+  stopMicSpeakingDetector();
+  state.localSpeaking = false;
+  stopTyping();
+  resetChatState();
+  clearTimeout(duckHoldTimer);
+  if (viewerVolTimer) {
+    clearInterval(viewerVolTimer);
+    viewerVolTimer = null;
   }
+  blockedAudio.clear();
   if (state.localMicStream) {
     state.localMicStream.getTracks().forEach((t) => t.stop());
     state.localMicStream = null;
@@ -1446,6 +2152,7 @@ function leaveParty() {
   state.participants.clear();
   state.viewerRemoteStream = null;
   state.micEnabled = false;
+  updateMicButtonUI();
 
   partyView.hidden = true;
   lobbyView.hidden = false;
@@ -1461,8 +2168,23 @@ function leaveParty() {
 
 /* ==================== Event Listeners ==================== */
 
-generateRoomBtn.addEventListener('click', () => {
+// "Start a New Party": the room code is generated for you, nothing to type
+createPartyBtn.addEventListener('click', () => {
+  if (!nameInput.value.trim()) {
+    lobbyError.textContent = 'Please enter your name first.';
+    lobbyError.hidden = false;
+    nameInput.focus();
+    return;
+  }
   roomInput.value = generateRoomCode();
+  joiningVia = 'create';
+  joinForm.requestSubmit();
+});
+joinBtn.addEventListener('click', () => {
+  joiningVia = 'join';
+});
+roomInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') joiningVia = 'join';
 });
 
 joinForm.addEventListener('submit', joinParty);
@@ -1480,7 +2202,7 @@ copyInviteBtn.addEventListener('click', async () => {
   if (canNativeShare) {
     try {
       await navigator.share({
-        title: 'Movie Gang watch party',
+        title: 'DDfans watch party',
         text: `Join my watch party (room ${state.roomId})`,
         url: inviteUrl,
       });
@@ -1549,6 +2271,29 @@ playPauseBtn.addEventListener('click', togglePlayPause);
 movieVideo.addEventListener('click', () => {
   if (isHost() && state.sourceMode === 'file') {
     togglePlayPause();
+  }
+});
+
+// Viewer: the picture is only "ready" once frames actually play
+function markViewerVideoReadyIfPlaying() {
+  if (isHost() || !state.viewerRemoteStream) return;
+  const hasVideoTrack = state.viewerRemoteStream.getVideoTracks().length > 0;
+  if (hasVideoTrack && !(movieVideo.videoWidth > 0)) return;
+  state.viewerVideoReady = true;
+  state.streamConnectFailed = false;
+  updateWaitingVisibility();
+}
+movieVideo.addEventListener('playing', markViewerVideoReadyIfPlaying);
+movieVideo.addEventListener('loadeddata', markViewerVideoReadyIfPlaying);
+movieVideo.addEventListener('resize', markViewerVideoReadyIfPlaying);
+
+copyFfmpegBtn.addEventListener('click', async () => {
+  const text = copyFfmpegBtn.dataset.copy || '';
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast('Command copied. Paste it into Terminal / Command Prompt, then load the new .mp4.', 'success', 5000);
+  } catch {
+    window.prompt('Copy this command:', text);
   }
 });
 
@@ -1642,10 +2387,23 @@ fitModeBtn.addEventListener('click', () => {
 // Chat
 chatForm.addEventListener('submit', (e) => {
   e.preventDefault();
-  const text = chatInput.value.trim();
-  if (!text || !state.socket) return;
-  state.socket.emit('chat-message', { text });
-  chatInput.value = '';
+  stopTyping();
+  if (sendChatMessage(chatInput.value)) chatInput.value = '';
+});
+chatInput.addEventListener('input', onChatInput);
+chatInput.addEventListener('blur', stopTyping);
+chatSoundBtn.addEventListener('click', () => {
+  state.chatSound = !state.chatSound;
+  updateChatSoundBtn();
+  savePrefs();
+  if (state.chatSound) {
+    ensureAudioContext();
+    playChatBlip();
+  }
+});
+
+micDeviceSelect.addEventListener('change', () => {
+  if (micDeviceSelect.value) switchMicDevice(micDeviceSelect.value);
 });
 
 chatToggleBtn.addEventListener('click', () => setChatOpen(!state.chatOpen));
@@ -1720,12 +2478,20 @@ document.addEventListener('keydown', (e) => {
     seekBy(10);
   } else if (key === 'm') {
     setMicEnabled(!state.micEnabled);
+  } else if (key === 'v') {
+    e.preventDefault();
+    if (!e.repeat) pttStart();
   } else if (key === 'c') {
     setChatOpen(!state.chatOpen);
   } else if (key === 'f') {
     toggleFullscreen();
   }
 });
+
+document.addEventListener('keyup', (e) => {
+  if (e.key.toLowerCase() === 'v') pttEnd();
+});
+window.addEventListener('blur', pttEnd);
 
 // Room code field: accept pasted invite links, keep it clean and uppercase
 roomInput.addEventListener('paste', (e) => {
@@ -1748,6 +2514,7 @@ window.addEventListener('online', () => {
   if (state.socket && lastConnKind === 'offline') applyConnectionState('reconnecting');
 });
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden) pttEnd();
   if (!document.hidden) {
     hiddenUnread = 0;
     updateDocTitle();
@@ -1779,16 +2546,18 @@ if (typeof prefs.autoDuck === 'boolean') {
   autoDuckBtn.classList.toggle('active', state.autoDuck);
   autoDuckBtn.textContent = state.autoDuck ? 'Auto-Duck: On' : 'Auto-Duck: Off';
 }
+if (typeof prefs.micDeviceId === 'string') state.micDeviceId = prefs.micDeviceId;
+if (typeof prefs.chatSound === 'boolean') state.chatSound = prefs.chatSound;
+updateChatSoundBtn();
 autoDuckBtn.setAttribute('aria-pressed', String(state.autoDuck));
 micToggleBtn.setAttribute('aria-pressed', 'false');
 
-// Initial room pre-fill from URL (invite link) or a fresh random code
+// Initial room from an invite link; otherwise the field stays empty (Start a New Party makes one)
 const params = new URLSearchParams(window.location.search);
 const presetRoom = parseRoomInput(params.get('room') || '');
 if (presetRoom) {
   roomInput.value = presetRoom;
-  inviteBanner.textContent = `You're invited to room ${presetRoom}. Enter your name and join!`;
+  joinForm.classList.add('has-invite');
+  inviteBanner.textContent = `You're invited to room ${presetRoom}. Enter your name and tap Join!`;
   inviteBanner.hidden = false;
-} else {
-  roomInput.value = generateRoomCode();
 }

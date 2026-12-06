@@ -3,23 +3,23 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Movie Gang — Private Watch Party</title>
+  <title>DDfans — Private Watch Party</title>
   <meta
     name="description"
-    content="Watch movies together with friends: live 1080p streaming, voice chat, in-movie chat and emoji reactions. No downloads for friends."
+    content="DDfans: watch movies together with friends: live 1080p streaming, voice chat, in-movie chat and emoji reactions. No downloads for friends."
   />
   <meta name="theme-color" content="#07090e" />
   <meta name="color-scheme" content="dark" />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Movie Gang — Private Watch Party" />
+  <meta property="og:title" content="DDfans — Private Watch Party" />
   <meta
     property="og:description"
-    content="You're invited to a private watch party. Join the room to watch together with live voice and chat."
+    content="Ain't no party like DD virtual party! You're invited to a private watch party. Join the room to watch together with live voice and chat."
   />
-  <link
-    rel="icon"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23e50914'/%3E%3Cpath d='M25 18l22 14-22 14z' fill='white'/%3E%3C/svg%3E"
-  />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-title" content="DDfans" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -38,12 +38,13 @@
       <div class="lobby-top">
         <span class="brand-badge">
           <span class="live-dot"></span>
-          MOVIE GANG
+          DDfans
         </span>
         <span class="pill-tag">HD P2P Theater</span>
       </div>
 
       <h1>Private Watch Party</h1>
+      <p class="tagline">Ain't no party like DD virtual party</p>
       <p class="subtitle">
         Watch together in 1080p with real-time voice chat, balanced movie audio, and fullscreen overlay chat.
       </p>
@@ -65,33 +66,8 @@
             required
             autocomplete="name"
             autocapitalize="words"
-            enterkeyhint="next"
+            enterkeyhint="done"
           />
-        </label>
-
-        <label class="field">
-          <span>Room Code</span>
-          <div class="room-input-row">
-            <input
-              id="roomInput"
-              type="text"
-              maxlength="16"
-              placeholder="e.g. GANG42 (or paste an invite link)"
-              required
-              autocapitalize="characters"
-              autocorrect="off"
-              autocomplete="off"
-              spellcheck="false"
-              enterkeyhint="go"
-              aria-describedby="roomHint"
-            />
-            <button type="button" id="generateRoomBtn" class="btn btn-secondary">
-              New Code
-            </button>
-          </div>
-          <small id="roomHint" class="field-hint">
-            Friends join with the same code. Whoever has the movie file taps <strong>Take Host</strong> to stream it.
-          </small>
         </label>
 
         <label class="checkbox-pill">
@@ -101,15 +77,39 @@
 
         <p id="inviteBanner" class="invite-banner" hidden></p>
 
-        <p id="lobbyError" class="error-text" role="alert" hidden></p>
-
-        <button type="submit" id="joinBtn" class="btn btn-primary btn-large">
-          Join Watch Party
+        <!-- Primary: the room code is generated for you, nothing to type -->
+        <button type="button" id="createPartyBtn" class="btn btn-primary btn-large" data-label="Start a New Party">
+          Start a New Party
         </button>
+        <small class="field-hint center-hint">
+          We create a private room code for you. Share the invite link with friends.
+        </small>
+
+        <div class="or-divider" role="separator"><span>or join a friend's party</span></div>
+
+        <div class="room-input-row">
+          <input
+            id="roomInput"
+            type="text"
+            maxlength="16"
+            placeholder="Code or invite link"
+            aria-label="Room code or invite link"
+            autocapitalize="characters"
+            autocorrect="off"
+            autocomplete="off"
+            spellcheck="false"
+            enterkeyhint="go"
+          />
+          <button type="submit" id="joinBtn" class="btn btn-secondary" data-label="Join">
+            Join
+          </button>
+        </div>
+
+        <p id="lobbyError" class="error-text" role="alert" hidden></p>
       </form>
 
       <div class="lobby-tips">
-        <strong>Audio tip:</strong> Direct file streaming works best with <code>.mp4 (H.264 + AAC)</code> or <code>.webm</code>. For <code>.mkv</code> (DDP/AC3/DTS), play it in VLC and use <strong>Share Screen (Entire Screen + System Audio)</strong>.
+        <strong>Audio tip:</strong> Direct file streaming works best with <code>.mp4 (H.264 + AAC)</code> or <code>.webm</code>. If a movie has no sound (Dolby / DTS audio in an <code>.mkv</code>), the app shows a one-line command to convert just the audio to AAC. Friends only need a browser.
       </div>
     </div>
   </main>
@@ -119,8 +119,8 @@
     <header class="top-bar">
       <div class="top-left">
         <span class="logo-text">
-          <span class="logo-mark">▶</span>
-          MOVIE GANG
+          <span class="logo-mark">DD</span>
+          DDfans
         </span>
         <div class="room-pill">
           <span class="room-label">Room</span>
@@ -179,7 +179,10 @@
 
     <div id="soundWarningBanner" class="warning-banner" hidden>
       <span id="soundWarningText"></span>
-      <button type="button" id="dismissWarningBtn" class="btn btn-ghost btn-sm">Dismiss</button>
+      <span class="warning-actions">
+        <button type="button" id="copyFfmpegBtn" class="btn btn-ghost btn-sm" hidden>Copy fix command</button>
+        <button type="button" id="dismissWarningBtn" class="btn btn-ghost btn-sm">Dismiss</button>
+      </span>
     </div>
 
     <!-- Main Theater Stage + Chat -->
@@ -196,6 +199,7 @@
               <p id="waitingSubtitle">
                 The host hasn't started the movie yet. Your voice chat and text chat are ready!
               </p>
+              <p id="waitingHelp" class="overlay-help" hidden></p>
             </div>
           </div>
 
@@ -232,11 +236,11 @@
 
             <div class="controls-row">
               <div class="controls-group">
-                <button type="button" id="playPauseBtn" class="ctrl-btn ctrl-primary" title="Play / Pause (Space)">
+                <button type="button" id="playPauseBtn" class="ctrl-btn ctrl-primary" title="Play / Pause (Space or K)">
                   Play
                 </button>
-                <button type="button" id="back10Btn" class="ctrl-btn" title="Back 10s">-10s</button>
-                <button type="button" id="fwd10Btn" class="ctrl-btn" title="Forward 10s">+10s</button>
+                <button type="button" id="back10Btn" class="ctrl-btn" title="Back 10s (← or J)">-10s</button>
+                <button type="button" id="fwd10Btn" class="ctrl-btn" title="Forward 10s (→ or L)">+10s</button>
                 <span id="nowPlayingLabel" class="now-playing">No video loaded</span>
               </div>
 
@@ -274,9 +278,20 @@
                   Auto-Duck: On
                 </button>
 
-                <button type="button" id="micToggleBtn" class="ctrl-btn mic-btn" title="Toggle Mic (M)">
-                  Mic: Off
-                </button>
+                <div class="mic-group">
+                  <button
+                    type="button"
+                    id="micToggleBtn"
+                    class="ctrl-btn mic-btn"
+                    title="Toggle mic (M), or hold V to talk"
+                  >
+                    Mic: Off
+                  </button>
+                  <div class="mic-meter" title="Your microphone level" aria-hidden="true">
+                    <div id="micMeterFill" class="mic-meter-fill" data-level="ok"></div>
+                  </div>
+                  <select id="micDeviceSelect" class="mic-device-select" aria-label="Microphone" hidden></select>
+                </div>
 
                 <button type="button" id="fitModeBtn" class="ctrl-btn" title="Toggle Fit / Fill screen">
                   Fit: Full
@@ -301,11 +316,17 @@
               <span class="chat-dot"></span>
               <span>Party Chat</span>
             </div>
-            <button type="button" id="closeChatBtn" class="btn btn-ghost btn-sm" title="Hide chat (C)">
-              Hide
-            </button>
+            <div class="chat-header-actions">
+              <button type="button" id="chatSoundBtn" class="btn btn-ghost btn-sm" aria-pressed="true">
+                Sound: On
+              </button>
+              <button type="button" id="closeChatBtn" class="btn btn-ghost btn-sm" title="Hide chat (C)">
+                Hide
+              </button>
+            </div>
           </div>
           <div id="chatMessages" class="chat-messages"></div>
+          <div id="typingIndicator" class="typing-indicator" aria-live="polite"></div>
           <form id="chatForm" class="chat-form">
             <input
               id="chatInput"
@@ -320,12 +341,12 @@
       </section>
     </div>
 
-    <div id="remoteVoiceContainer" hidden></div>
+    <div id="remoteVoiceContainer" class="visually-hidden" aria-hidden="true"></div>
   </div>
 
   <div id="toastContainer" class="toast-container" role="status" aria-live="polite"></div>
 
-  <noscript>Movie Gang needs JavaScript enabled to run the watch party.</noscript>
+  <noscript>DDfans needs JavaScript enabled to run the watch party.</noscript>
 
   <script src="./ice-config.js"></script>
   <script type="module" src="./app.js"></script>

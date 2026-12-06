@@ -1,9 +1,10 @@
-// Optional: override the STUN/TURN servers used for peer-to-peer connections.
+// Optional override for the STUN/TURN servers used for peer-to-peer video and voice.
 //
-// The defaults (see DEFAULT_ICE_SERVERS in transport.js) use free public relays,
-// which can be slow or rate-limited. If friends on mobile data / strict networks
-// still can't connect, host your own TURN server (e.g. coturn, or a free tier from
-// Metered / Twilio / Cloudflare) and uncomment below:
+// You normally do NOT need to edit this file. Relay (TURN) servers are best configured on the
+// server so passwords never ship to the browser: set the environment variables described in the
+// README (Cloudflare, Metered, or any TURN server) and the site serves them from /api/ice.
+//
+// Only if you must hard-code a server (this is public to everyone who opens the site):
 //
 // window.MG_ICE_SERVERS = [
 //   { urls: 'stun:stun.l.google.com:19302' },

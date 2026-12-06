@@ -1,12 +1,12 @@
 {
   "name": "movie-gang-watch-party",
   "version": "1.0.0",
-  "description": "Peer-to-peer Watch Party website with live in-movie chat, mic voice chat, and clean audio routing.",
+  "description": "DDfans: peer-to-peer Watch Party website with live in-movie chat, mic voice chat, and clean audio routing.",
   "type": "module",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/server.test.js test/transport.test.js"
+    "test": "node --test test/"
   },
   "dependencies": {
     "express": "^4.21.2",

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { Server } from 'socket.io';
 import { REACTION_EMOJIS } from './public/transport.js';
+import { resolveIceServers } from './lib/ice-providers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,6 +13,8 @@ const MAX_CHAT_HISTORY = 50;
 const MAX_CHAT_LENGTH = 500;
 const MAX_NAME_LENGTH = 24;
 const REACTION_MIN_INTERVAL_MS = 150;
+const TYPING_MIN_INTERVAL_MS = 400;
+const CLIENT_ID_RE = /^[\w-]{6,40}$/;
 
 /**
  * Sanitize a room code into uppercase URL-safe characters.
@@ -84,9 +87,17 @@ export function createWatchPartyServer() {
     res.json({ ok: true, rooms: rooms.size });
   });
 
-  app.get('/api/ice-config', (_req, res) => {
-    res.json({ iceServers: buildIceServers() });
-  });
+  // Same shape as the Vercel function (api/ice.js): STUN + any TURN configured through env vars
+  const sendIceConfig = async (_req, res) => {
+    try {
+      const { iceServers, relay, sources } = await resolveIceServers(process.env);
+      res.json({ iceServers, relay, sources });
+    } catch {
+      res.json({ iceServers: buildIceServers(), relay: Boolean(process.env.TURN_URL), sources: [] });
+    }
+  };
+  app.get('/api/ice-config', sendIceConfig);
+  app.get('/api/ice', sendIceConfig);
 
   function serializeParticipants(room) {
     return Array.from(room.participants.values()).map((participant) => ({
@@ -269,11 +280,17 @@ export function createWatchPartyServer() {
       socket.to(currentRoomId).emit('playback-sync-updated', room.mediaState);
     });
 
-    socket.on('chat-message', ({ text } = {}, ack) => {
-      if (!currentRoomId) return;
+    socket.on('chat-message', ({ text, clientId } = {}, ack) => {
+      if (!currentRoomId) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Not in a room.' });
+        return;
+      }
       const room = rooms.get(currentRoomId);
       const participant = room?.participants.get(socket.id);
-      if (!room || !participant) return;
+      if (!room || !participant) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Not in a room.' });
+        return;
+      }
 
       const cleaned = typeof text === 'string' ? text.trim().slice(0, MAX_CHAT_LENGTH) : '';
       if (!cleaned) {
@@ -281,8 +298,21 @@ export function createWatchPartyServer() {
         return;
       }
 
+      // A retry of a message the server already accepted must not post twice.
+      const safeClientId = typeof clientId === 'string' && CLIENT_ID_RE.test(clientId) ? clientId : '';
+      if (safeClientId) {
+        const existing = room.chatHistory.find(
+          (m) => m.clientId === safeClientId && m.senderId === socket.id
+        );
+        if (existing) {
+          if (typeof ack === 'function') ack({ ok: true, message: existing, duplicate: true });
+          return;
+        }
+      }
+
       const message = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        clientId: safeClientId || undefined,
         senderId: socket.id,
         senderName: participant.name,
         text: cleaned,
@@ -297,6 +327,24 @@ export function createWatchPartyServer() {
 
       io.to(currentRoomId).emit('chat-message', message);
       if (typeof ack === 'function') ack({ ok: true, message });
+    });
+
+    let lastTypingAt = 0;
+    socket.on('typing', ({ typing } = {}) => {
+      if (!currentRoomId) return;
+      const participant = rooms.get(currentRoomId)?.participants.get(socket.id);
+      if (!participant) return;
+
+      const isTyping = Boolean(typing);
+      const now = Date.now();
+      if (isTyping && now - lastTypingAt < TYPING_MIN_INTERVAL_MS) return;
+      if (isTyping) lastTypingAt = now;
+
+      socket.to(currentRoomId).emit('participant-typing', {
+        participantId: socket.id,
+        name: participant.name,
+        typing: isTyping,
+      });
     });
 
     let lastReactionAt = 0;
@@ -384,6 +432,6 @@ if (isMainModule) {
   const port = Number(process.env.PORT) || 3000;
   const { server } = createWatchPartyServer();
   server.listen(port, () => {
-    console.log(`Movie Gang Watch Party listening on http://localhost:${port}`);
+    console.log(`DDfans Watch Party listening on http://localhost:${port}`);
   });
 }

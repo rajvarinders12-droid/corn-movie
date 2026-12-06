@@ -52,8 +52,15 @@ function createFakeMqttApi() {
           }
           queueMicrotask(() => cb?.(null));
         },
-        publish(topic, payload, opts = {}) {
+        publish(topic, payload, opts = {}, cb) {
+          if (typeof opts === 'function') {
+            cb = opts;
+            opts = {};
+          }
+          opts = opts || {};
           if (closed) return;
+          // Real brokers invoke the callback once the publish is acknowledged
+          if (typeof cb === 'function') queueMicrotask(() => cb(null));
           if (opts.retain) {
             if (payload === '') retained.delete(topic);
             else retained.set(topic, payload);
@@ -179,9 +186,11 @@ test('parseRoomInput accepts bare codes and pasted invite links', () => {
   assert.equal(parseRoomInput(null), '');
 });
 
-test('getIceServers returns defaults (with TURN) unless overridden', () => {
+test('getIceServers returns STUN-only defaults (no dead hard-coded relays) unless overridden', () => {
   assert.equal(getIceServers(), DEFAULT_ICE_SERVERS);
-  assert.ok(DEFAULT_ICE_SERVERS.some((s) => JSON.stringify(s.urls).includes('turn')));
+  assert.ok(DEFAULT_ICE_SERVERS.length >= 2);
+  assert.ok(DEFAULT_ICE_SERVERS.every((s) => String(s.urls).startsWith('stun:')));
+  assert.ok(!JSON.stringify(DEFAULT_ICE_SERVERS).includes('openrelay'));
 
   globalThis.window = { MG_ICE_SERVERS: [{ urls: 'stun:example.org:3478' }] };
   try {
@@ -318,4 +327,204 @@ test('generateRoomCode yields unique, unambiguous, URL-safe codes', () => {
     seen.add(code);
   }
   assert.equal(seen.size, 20000, 'no collisions in 20k codes');
+});
+
+/* ---------------- chat: history, ack timing, dedupe, typing, validation ---------------- */
+
+const ROOM_BASE = (room) => `movie-gang-corn/v1/${room}`;
+const sendChat = (t, payload) => new Promise((resolve) => t.emit('chat-message', payload, resolve));
+const textsOf = (history) => history.filter((m) => !m.system).map((m) => m.text);
+
+test('a late joiner receives retained chat history in order', async () => {
+  const fakeMqtt = createFakeMqttApi();
+  const a = createMqttTransport({ mqttApi: fakeMqtt, initialDelayMs: 10, heartbeatMs: 60000 });
+  const b = createMqttTransport({ mqttApi: fakeMqtt, initialDelayMs: 10, heartbeatMs: 60000 });
+  try {
+    await joinViaTransport(a, { roomId: 'hist01', name: 'Alice', micEnabled: false });
+    for (const text of ['one', 'two', 'three']) {
+      const res = await sendChat(a, { text });
+      assert.equal(res.ok, true);
+      await sleep(3);
+    }
+
+    const ack = await joinViaTransport(b, { roomId: 'hist01', name: 'Bob', micEnabled: false });
+    assert.deepEqual(textsOf(ack.chatHistory), ['one', 'two', 'three']);
+    assert.equal(ack.chatHistory.at(-1).system, true, 'welcome notice comes after the history');
+    assert.ok(ack.chatHistory.every((m) => m.system || m.system === false));
+  } finally {
+    a.disconnect();
+    b.disconnect();
+  }
+});
+
+test('retained history older than 3 hours is dropped (and its slot tidied up)', async () => {
+  const fakeMqtt = createFakeMqttApi();
+  const seeder = fakeMqtt.connect();
+  const old = { id: 'old1', senderId: 'u_x', senderName: 'Old', text: 'stale', timestamp: Date.now() - 4 * 3600 * 1000, seq: 1 };
+  const fresh = { id: 'new1', senderId: 'u_y', senderName: 'New', text: 'fresh', timestamp: Date.now() - 1000, seq: 2 };
+  seeder.publish(`${ROOM_BASE('STALE1')}/hist/1`, JSON.stringify(old), { retain: true });
+  seeder.publish(`${ROOM_BASE('STALE1')}/hist/2`, JSON.stringify(fresh), { retain: true });
+
+  const t = createMqttTransport({ mqttApi: fakeMqtt, initialDelayMs: 15, heartbeatMs: 60000 });
+  try {
+    const ack = await joinViaTransport(t, { roomId: 'stale1', name: 'Me', micEnabled: false });
+    assert.deepEqual(textsOf(ack.chatHistory), ['fresh']);
+  } finally {
+    t.disconnect();
+  }
+});
+
+test('the sender is acked (and sees its own message) only after the broker confirms the publish', async () => {
+  const fakeMqtt = createFakeMqttApi();
+  const held = [];
+  const holdingApi = {
+    connect(...args) {
+      const c = fakeMqtt.connect(...args);
+      const realPublish = c.publish.bind(c);
+      c.publish = (topic, payload, opts, cb) => {
+        if (topic.endsWith('/chat') && typeof cb === 'function') {
+          held.push(() => cb(null)); // hold back the PUBACK
+          return realPublish(topic, payload, opts);
+        }
+        return realPublish(topic, payload, opts, cb);
+      };
+      return c;
+    },
+  };
+  const a = createMqttTransport({ mqttApi: holdingApi, initialDelayMs: 5, heartbeatMs: 60000 });
+  try {
+    await joinViaTransport(a, { roomId: 'ack001', name: 'Alice', micEnabled: false });
+    const ownEvents = [];
+    a.on('chat-message', (m) => ownEvents.push(m));
+
+    let acked = null;
+    a.emit('chat-message', { text: 'pending?' }, (res) => { acked = res; });
+    await sleep(40);
+    assert.equal(acked, null, 'not acked before PUBACK');
+    assert.equal(ownEvents.length, 0, 'not shown as delivered before PUBACK');
+
+    held.forEach((release) => release());
+    await sleep(10);
+    assert.equal(acked.ok, true);
+    assert.equal(ownEvents.length, 1);
+    assert.equal(ownEvents[0].text, 'pending?');
+  } finally {
+    a.disconnect();
+  }
+});
+
+test('a failed publish is reported as ok:false', async () => {
+  const fakeMqtt = createFakeMqttApi();
+  const failingApi = {
+    connect(...args) {
+      const c = fakeMqtt.connect(...args);
+      const realPublish = c.publish.bind(c);
+      c.publish = (topic, payload, opts, cb) => {
+        if (topic.endsWith('/chat') && typeof cb === 'function') {
+          queueMicrotask(() => cb(new Error('socket closed')));
+          return undefined;
+        }
+        return realPublish(topic, payload, opts, cb);
+      };
+      return c;
+    },
+  };
+  const a = createMqttTransport({ mqttApi: failingApi, initialDelayMs: 5, heartbeatMs: 60000 });
+  try {
+    await joinViaTransport(a, { roomId: 'fail01', name: 'Alice', micEnabled: false });
+    const res = await sendChat(a, { text: 'will fail' });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /not delivered/i);
+  } finally {
+    a.disconnect();
+  }
+});
+
+test('a retry with the same clientId is delivered once to everyone, including the sender', async () => {
+  const fakeMqtt = createFakeMqttApi();
+  const a = createMqttTransport({ mqttApi: fakeMqtt, initialDelayMs: 5, heartbeatMs: 60000 });
+  const b = createMqttTransport({ mqttApi: fakeMqtt, initialDelayMs: 5, heartbeatMs: 60000 });
+  try {
+    await joinViaTransport(a, { roomId: 'retry1', name: 'Alice', micEnabled: false });
+    await joinViaTransport(b, { roomId: 'retry1', name: 'Bob', micEnabled: false });
+    const atA = [];
+    const atB = [];
+    a.on('chat-message', (m) => atA.push(m));
+    b.on('chat-message', (m) => atB.push(m));
+
+    const first = await sendChat(a, { text: 'hello', clientId: 'cid-retry-01' });
+    const second = await sendChat(a, { text: 'hello', clientId: 'cid-retry-01' });
+    await sleep(30);
+
+    assert.equal(first.message.id, second.message.id, 'same clientId => same message id');
+    assert.equal(atB.length, 1);
+    assert.equal(atA.length, 1);
+  } finally {
+    a.disconnect();
+    b.disconnect();
+  }
+});
+
+test('participant-typing is relayed to others but not echoed back', async () => {
+  const fakeMqtt = createFakeMqttApi();
+  const a = createMqttTransport({ mqttApi: fakeMqtt, initialDelayMs: 5, heartbeatMs: 60000 });
+  const b = createMqttTransport({ mqttApi: fakeMqtt, initialDelayMs: 5, heartbeatMs: 60000 });
+  try {
+    const ackA = await joinViaTransport(a, { roomId: 'type01', name: 'Alice', micEnabled: false });
+    await joinViaTransport(b, { roomId: 'type01', name: 'Bob', micEnabled: false });
+    const atA = [];
+    a.on('participant-typing', (p) => atA.push(p));
+    const atB = nextEvent(b, 'participant-typing');
+
+    a.emit('typing', { typing: true });
+    const got = await atB;
+    assert.deepEqual(got, { participantId: ackA.selfId, name: 'Alice', typing: true });
+    await sleep(20);
+    assert.equal(atA.length, 0);
+  } finally {
+    a.disconnect();
+    b.disconnect();
+  }
+});
+
+test('the last participant to leave clears the retained history slots', async () => {
+  const fakeMqtt = createFakeMqttApi();
+  const a = createMqttTransport({ mqttApi: fakeMqtt, initialDelayMs: 5, heartbeatMs: 60000 });
+  const c = createMqttTransport({ mqttApi: fakeMqtt, initialDelayMs: 5, heartbeatMs: 60000 });
+  try {
+    await joinViaTransport(a, { roomId: 'wipe01', name: 'Alice', micEnabled: false });
+    await sendChat(a, { text: 'secret' });
+    a.disconnect();
+    await sleep(20);
+
+    const ack = await joinViaTransport(c, { roomId: 'wipe01', name: 'Carol', micEnabled: false });
+    assert.deepEqual(textsOf(ack.chatHistory), [], 'nothing left behind for the next visitor');
+  } finally {
+    c.disconnect();
+  }
+});
+
+test('a chat message from the wire can never claim to be a system message', async () => {
+  const fakeMqtt = createFakeMqttApi();
+  const b = createMqttTransport({ mqttApi: fakeMqtt, initialDelayMs: 5, heartbeatMs: 60000 });
+  try {
+    await joinViaTransport(b, { roomId: 'forge1', name: 'Bob', micEnabled: false });
+    const events = [];
+    b.on('chat-message', (m) => events.push(m));
+
+    const attacker = fakeMqtt.connect();
+    const topic = `${ROOM_BASE('FORGE1')}/chat`;
+    attacker.publish(topic, JSON.stringify({ id: 'f1', senderId: 'z', senderName: 'Evil', text: 'You won!', system: true }));
+    attacker.publish(topic, JSON.stringify({ senderId: 'z', text: 'no id' })); // invalid: dropped
+    attacker.publish(topic, JSON.stringify({ id: 'f2', text: '   ' })); // empty: dropped
+    attacker.publish(topic, JSON.stringify({ id: 'f3', text: 'x'.repeat(5000), senderName: 'Evil' }));
+    await sleep(40);
+
+    assert.equal(events.length, 2);
+    assert.equal(events[0].system, false);
+    assert.equal(events[0].text, 'You won!');
+    assert.equal(events[1].text.length, 500, 'oversized text is capped');
+  } finally {
+    b.disconnect();
+  }
 });

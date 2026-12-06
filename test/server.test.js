@@ -58,7 +58,7 @@ test('HTTP endpoints serve UI, health, and ICE config', async () => {
 
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.match(html, /Movie Gang/);
+    assert.match(html, /DDfans/);
 
     const health = await healthRes.json();
     assert.equal(health.ok, true);
@@ -171,6 +171,103 @@ test('Reactions are broadcast to the whole room; unknown emoji are dropped', asy
     a.emit('reaction', { emoji: 'not-an-allowed-emoji' });
     await new Promise((r) => setTimeout(r, 60));
     assert.equal(leaked, false);
+  } finally {
+    a.disconnect();
+    b.disconnect();
+    await new Promise((r) => srv.server.close(r));
+  }
+});
+
+test('A retried chat-message with the same clientId is posted only once', async () => {
+  const srv = await startTestServer();
+  const a = await connectClient(srv.url);
+  const b = await connectClient(srv.url);
+  try {
+    await joinRoom(a, { roomId: 'dedupe1', name: 'Alice', micEnabled: false });
+    await joinRoom(b, { roomId: 'dedupe1', name: 'Bob', micEnabled: false });
+
+    const received = [];
+    b.on('chat-message', (m) => received.push(m));
+
+    const send = () =>
+      new Promise((resolve) => a.emit('chat-message', { text: 'hi', clientId: 'client-abc123' }, resolve));
+    const first = await send();
+    const retry = await send();
+
+    assert.equal(first.ok, true);
+    assert.notEqual(first.duplicate, true);
+    assert.equal(retry.ok, true);
+    assert.equal(retry.duplicate, true);
+    assert.equal(retry.message.id, first.message.id, 'retry returns the original message');
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(received.length, 1, 'receivers see it once');
+    const history = [...srv.rooms.get('DEDUPE1').chatHistory].filter((m) => m.text === 'hi');
+    assert.equal(history.length, 1);
+  } finally {
+    a.disconnect();
+    b.disconnect();
+    await new Promise((r) => srv.server.close(r));
+  }
+});
+
+test('A malformed clientId is ignored (message still posts, no dedupe key stored)', async () => {
+  const srv = await startTestServer();
+  const a = await connectClient(srv.url);
+  try {
+    await joinRoom(a, { roomId: 'badid1', name: 'Alice', micEnabled: false });
+    const send = () =>
+      new Promise((resolve) => a.emit('chat-message', { text: 'x', clientId: 'bad id!<script>' }, resolve));
+    const one = await send();
+    const two = await send();
+
+    assert.equal(one.ok, true);
+    assert.equal(two.ok, true);
+    assert.notEqual(one.message.id, two.message.id, 'both posted: a bad clientId never dedupes');
+    assert.equal(one.message.clientId, undefined);
+    assert.equal(two.duplicate, undefined);
+  } finally {
+    a.disconnect();
+    await new Promise((r) => srv.server.close(r));
+  }
+});
+
+test('chat-message outside a room is rejected with ok:false instead of hanging', async () => {
+  const srv = await startTestServer();
+  const a = await connectClient(srv.url);
+  try {
+    const res = await new Promise((resolve) => a.emit('chat-message', { text: 'hello' }, resolve));
+    assert.equal(res.ok, false);
+  } finally {
+    a.disconnect();
+    await new Promise((r) => srv.server.close(r));
+  }
+});
+
+test('typing is relayed to others, not echoed to the sender, and rate limited', async () => {
+  const srv = await startTestServer();
+  const a = await connectClient(srv.url);
+  const b = await connectClient(srv.url);
+  try {
+    await joinRoom(a, { roomId: 'typing1', name: 'Alice', micEnabled: false });
+    await joinRoom(b, { roomId: 'typing1', name: 'Bob', micEnabled: false });
+
+    const seenByB = [];
+    const seenByA = [];
+    b.on('participant-typing', (p) => seenByB.push(p));
+    a.on('participant-typing', (p) => seenByA.push(p));
+
+    a.emit('typing', { typing: true });
+    a.emit('typing', { typing: true }); // inside the 400 ms window: dropped
+    await new Promise((r) => setTimeout(r, 80));
+    a.emit('typing', { typing: false }); // "stopped" is never rate limited
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(seenByA.length, 0);
+    assert.deepEqual(
+      seenByB.map((p) => [p.name, p.typing, p.participantId === a.id]),
+      [['Alice', true, true], ['Alice', false, true]]
+    );
   } finally {
     a.disconnect();
     b.disconnect();
