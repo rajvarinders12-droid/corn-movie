@@ -19,6 +19,13 @@ import {
 import { linkify, mentionsName, shouldGroup, typingLabel } from './chat-utils.js';
 import { createIcon, setIcon } from './icons.js';
 import { fetchRemoteIceServers, hasRelayServer, mergeIceServers, probeRelay } from './network-utils.js';
+import {
+  buildFfmpegFixCommand,
+  captureVideoSafely,
+  chooseDegradationPreference,
+  computeStreamDownscaleFactor,
+  inspectMovieFileRisk,
+} from './stream-utils.js';
 
 const lobbyView = document.getElementById('lobbyView');
 const partyView = document.getElementById('partyView');
@@ -619,6 +626,7 @@ function updateWaitingVisibility() {
   const viewerReady = Boolean(state.viewerRemoteStream && state.streamActive && state.viewerVideoReady);
   const hasVideo = isHost() ? state.streamActive : viewerReady;
   waitingOverlay.hidden = hasVideo;
+  document.body.classList.toggle('is-streaming', Boolean(state.streamActive && isHost()));
 
   const connecting = !isHost() && state.streamActive && !viewerReady;
   waitingOverlay.classList.toggle('is-connecting', connecting);
@@ -1469,17 +1477,6 @@ async function ensureViewerPlayback() {
   }
 }
 
-// Never encode more than 1080p. A 4K file (or a hi-dpi screen recording) forced through a software
-// encoder at full size can exhaust memory and crash the whole tab ("Aw, Snap! STATUS_BREAKPOINT").
-const MAX_STREAM_HEIGHT = 1080;
-const MAX_STREAM_WIDTH = 1920;
-
-function streamDownscaleFactor(track) {
-  const { width, height } = track?.getSettings?.() || {};
-  if (!width || !height) return 1;
-  return Math.max(1, width / MAX_STREAM_WIDTH, height / MAX_STREAM_HEIGHT);
-}
-
 function applyVideoSenderParameters(sender) {
   if (!sender?.getParameters || !sender?.setParameters) return;
   try {
@@ -1487,9 +1484,16 @@ function applyVideoSenderParameters(sender) {
     if (!params.encodings || params.encodings.length === 0) {
       params.encodings = [{}];
     }
-    params.degradationPreference = 'maintain-resolution';
+    params.degradationPreference = chooseDegradationPreference({
+      sourceMode: state.sourceMode,
+      maxBitrateBps: state.streamMaxBitrate,
+    });
     params.encodings[0].maxBitrate = state.streamMaxBitrate;
-    params.encodings[0].scaleResolutionDownBy = streamDownscaleFactor(sender.track);
+    params.encodings[0].scaleResolutionDownBy = computeStreamDownscaleFactor({
+      trackSettings: sender.track?.getSettings?.(),
+      videoWidth: state.sourceMode === 'file' ? movieVideo.videoWidth : 0,
+      videoHeight: state.sourceMode === 'file' ? movieVideo.videoHeight : 0,
+    });
     params.encodings[0].maxFramerate = 30;
     params.encodings[0].networkPriority = 'high';
     sender.setParameters(params).catch(() => {});
@@ -1654,8 +1658,8 @@ function stopHostStream({ notify = true } = {}) {
 // unload clears. Finding it on the next load means the last file stream crashed the page.
 const FILE_STREAM_MARKER = 'movieGang.fileStreaming';
 
-function markFileStreaming() {
-  try { sessionStorage.setItem(FILE_STREAM_MARKER, '1'); } catch {}
+function markFileStreaming(fileName = '1') {
+  try { sessionStorage.setItem(FILE_STREAM_MARKER, String(fileName || '1')); } catch {}
 }
 
 function clearFileStreamMarker() {
@@ -1668,16 +1672,13 @@ async function startHostMovieFile(file) {
   if (!isHost() || !file) return;
   stopHostStream({ notify: false });
   hideWarning();
-  markFileStreaming();
+  markFileStreaming(file.name);
 
-  const lowerName = file.name.toLowerCase();
-  if (lowerName.endsWith('.mkv') || lowerName.endsWith('.avi')) {
-    showWarning(
-      `Loaded "${file.name}". Note: .mkv/.avi files with AC3/DTS audio often play without sound in browsers. If there's no sound, use an .mp4 (H.264 + AAC) or .webm file, or use "Share Browser Tab".`
-    );
+  const risk = inspectMovieFileRisk(file.name);
+  if (risk.warningText) {
+    showWarning(risk.warningText, { copyText: risk.ffmpegCommand });
   }
 
-  const dest = ensureHostAudioGraph();
   state.hostFileUrl = URL.createObjectURL(file);
   state.sourceMode = 'file';
   state.movieTitle = file.name;
@@ -1709,35 +1710,61 @@ async function startHostMovieFile(file) {
     movieVideo.addEventListener('canplay', onReady);
     movieVideo.addEventListener('error', onError);
   }).catch(() => {
-    showWarning('This video format could not be decoded by your browser. Try .mp4 (H.264/AAC) or Share Browser Tab.');
+    showWarning(
+      'This video format could not be decoded by your browser. Play it in VLC with "Share Screen / Tab", or convert it with the command below:',
+      { copyText: risk.ffmpegCommand }
+    );
     stopHostStream({ notify: true });
     return;
   });
 
   if (state.sourceMode !== 'file') return;
 
-  const captureFn = movieVideo.captureStream || movieVideo.mozCaptureStream;
-  if (!captureFn) {
-    showWarning('Your browser does not support video captureStream(). Please use Chrome, Edge, or Firefox.');
+  if (!movieVideo.videoWidth || !movieVideo.videoHeight) {
+    showWarning(
+      'This file has no decodable video frames for the browser (common with x265/HEVC .mkv). Play it in VLC with "Share Screen / Tab" or convert it below:',
+      { copyText: risk.ffmpegCommand }
+    );
+    stopHostStream({ notify: true });
     return;
   }
 
-  const captured = captureFn.call(movieVideo);
+  // Start playback before captureStream so Chromium allocates valid frames first
+  await movieVideo.play().catch(() => {});
+
+  const dest = ensureHostAudioGraph();
+  const captured = captureVideoSafely(movieVideo, 30);
+  if (!captured) {
+    showWarning('Your browser does not support video captureStream(). Please use Chrome, Edge, or Firefox.');
+    stopHostStream({ notify: true });
+    return;
+  }
+
   const videoTrack = captured.getVideoTracks()[0];
+  if (!videoTrack) {
+    showWarning('Could not capture a video track from this file. Use VLC + "Share Screen / Tab" or convert to .mp4 below:', {
+      copyText: risk.ffmpegCommand,
+    });
+    stopHostStream({ notify: true });
+    return;
+  }
+
+  if (dest) {
+    // Avoid keeping a second competing captureStream audio track alive alongside remoteAudioDest
+    captured.getAudioTracks().forEach((t) => t.stop());
+  }
   const audioTrack = dest ? dest.stream.getAudioTracks()[0] : captured.getAudioTracks()[0];
 
   if (videoTrack && 'contentHint' in videoTrack) videoTrack.contentHint = 'motion';
   if (audioTrack && 'contentHint' in audioTrack) audioTrack.contentHint = 'music';
 
-  const tracks = [];
-  if (videoTrack) tracks.push(videoTrack);
+  const tracks = [videoTrack];
   if (audioTrack) tracks.push(audioTrack);
   state.hostStream = new MediaStream(tracks);
 
   durationLabel.textContent = formatTime(movieVideo.duration);
   seekSlider.max = String(movieVideo.duration || 100);
 
-  await movieVideo.play().catch(() => {});
   setPlayIcon(movieVideo.paused ? 'play' : 'pause');
 
   broadcastHostStreamToAllViewers();
@@ -1753,9 +1780,9 @@ async function startHostMovieFile(file) {
 }
 
 function ffmpegFixCommand(fileName) {
-  const clean = fileName.replace(/["\\$`]/g, '');
-  const base = clean.replace(/\.[^.]+$/, '') || 'movie';
-  return `ffmpeg -i "${clean}" -map 0:v:0 -map 0:a:0 -c:v copy -c:a aac -b:a 192k -movflags +faststart "${base}-aac.mp4"`;
+  return buildFfmpegFixCommand(fileName, {
+    reencodeVideo: inspectMovieFileRisk(fileName).isHevc,
+  });
 }
 
 /**
@@ -2707,10 +2734,13 @@ micToggleBtn.setAttribute('aria-pressed', 'false');
 
 // The last page load died while streaming a file (the marker is cleared on any normal unload)
 try {
-  if (sessionStorage.getItem(FILE_STREAM_MARKER)) {
+  const crashedFile = sessionStorage.getItem(FILE_STREAM_MARKER);
+  if (crashedFile) {
     clearFileStreamMarker();
+    const label = crashedFile === '1' ? 'that video file' : `"${crashedFile}"`;
     lobbyError.textContent =
-      'The page crashed while streaming a video file. If it happens again, convert the movie to 1080p H.264/AAC .mp4 (or use "Share Screen / Tab"), then try again.';
+      `The tab crashed while streaming ${label} (common with x265/HEVC .mkv files in Chrome/Brave). ` +
+      'To watch without crashing, open the movie in VLC and click "Share Screen / Tab", or convert it to H.264/AAC .mp4 first.';
     lobbyError.hidden = false;
   }
 } catch {
