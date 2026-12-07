@@ -214,6 +214,13 @@ async function main() {
     await viewerPage.click('#cinemaBtn');
     await viewerPage.waitForFunction(() => !document.body.classList.contains('cinema'));
     pass('cinema mode toggles on and off');
+
+    // ---- emoji panel: open from the smiley button, send, other side sees it ----
+    await viewerPage.click('#emojiBtn');
+    await viewerPage.waitForFunction(() => !document.getElementById('emojiPanel').hidden);
+    await viewerPage.click('#emojiPanel button >> nth=0');
+    await hostPage.waitForSelector('.floating-reaction', { timeout: 10000 });
+    pass('emoji panel opens and a reaction reaches the host');
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));

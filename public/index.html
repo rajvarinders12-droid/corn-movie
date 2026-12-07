@@ -233,11 +233,12 @@
 
           <!-- Floating emoji reactions -->
           <div id="reactionLayer" class="reaction-layer" aria-hidden="true"></div>
-          <div id="reactionBar" class="reaction-bar" role="group" aria-label="Send a reaction"></div>
          </div>
 
           <!-- Custom Video & Audio Controls (floating over the video on desktop/fullscreen, below it on phones) -->
           <div id="controlsBar" class="controls-bar">
+            <!-- Reaction picker: opens from the smiley button, like Google Meet -->
+            <div id="emojiPanel" class="emoji-panel" role="group" aria-label="Send a reaction" hidden></div>
             <div class="timeline-row">
               <span id="currentTimeLabel" class="time-label">00:00</span>
               <input
@@ -322,6 +323,10 @@
 
                 <button type="button" id="cinemaBtn" class="ctrl-btn" title="Cinema mode (T)" aria-pressed="false">
                   Cinema
+                </button>
+
+                <button type="button" id="emojiBtn" class="ctrl-btn" title="Reactions (E)" aria-haspopup="true" aria-expanded="false">
+                  React
                 </button>
 
                 <button type="button" id="chatToggleBtn" class="ctrl-btn" title="Toggle Chat (C)">

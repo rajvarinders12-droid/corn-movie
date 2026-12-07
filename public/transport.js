@@ -22,6 +22,12 @@ export const REACTION_EMOJIS = [
   '\u2764\uFE0F', // heart
   '\u{1F525}', // fire
   '\u{1F44F}', // clap
+  '\u{1F389}', // party popper
+  '\u{1F622}', // crying
+  '\u{1F914}', // thinking
+  '\u{1F60D}', // heart eyes
+  '\u{1F64C}', // raised hands
+  '\u{1F4AF}', // 100
 ];
 
 /**

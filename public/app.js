@@ -107,7 +107,9 @@ const fullscreenBtn = document.getElementById('fullscreenBtn');
 const remoteVoiceContainer = document.getElementById('remoteVoiceContainer');
 const inviteBanner = document.getElementById('inviteBanner');
 const connectionBadge = document.getElementById('connectionBadge');
-const reactionBar = document.getElementById('reactionBar');
+const emojiBtn = document.getElementById('emojiBtn');
+const emojiPanel = document.getElementById('emojiPanel');
+const controlsBar = document.getElementById('controlsBar');
 const reactionLayer = document.getElementById('reactionLayer');
 const toastContainer = document.getElementById('toastContainer');
 const micDeviceSelect = document.getElementById('micDeviceSelect');
@@ -202,6 +204,7 @@ const state = {
   subTimer: null,
 
   cinema: false,
+  emojiOpen: false,
 };
 
 function isHost() {
@@ -373,16 +376,41 @@ function releaseWakeLock() {
   wakeLock = null;
 }
 
-function buildReactionBar() {
+function buildEmojiPanel() {
   REACTION_EMOJIS.forEach((emoji) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'reaction-btn';
     btn.textContent = emoji;
     btn.setAttribute('aria-label', `React with ${emoji}`);
-    btn.addEventListener('click', () => state.socket?.emit('reaction', { emoji }));
-    reactionBar.appendChild(btn);
+    btn.addEventListener('click', () => {
+      state.socket?.emit('reaction', { emoji });
+      // On a phone the panel would sit over the picture: send, then get out of the way
+      if (isPhoneLayout()) setEmojiOpen(false);
+    });
+    emojiPanel.appendChild(btn);
   });
+}
+
+/** Keep the panel above the smiley button, but never poking out of the screen. */
+function positionEmojiPanel() {
+  const bar = controlsBar.getBoundingClientRect();
+  const btn = emojiBtn.getBoundingClientRect();
+  const width = emojiPanel.offsetWidth;
+  const center = btn.left + btn.width / 2 - bar.left;
+  const left = Math.max(8, Math.min(center - width / 2, bar.width - width - 8));
+  emojiPanel.style.left = `${Math.round(left)}px`;
+}
+
+function setEmojiOpen(open) {
+  if (open === state.emojiOpen) return;
+  state.emojiOpen = open;
+  emojiPanel.hidden = !open;
+  emojiBtn.setAttribute('aria-expanded', String(open));
+  emojiBtn.classList.toggle('is-open', open);
+  controlsBar.classList.toggle('emoji-open', open);
+  if (open) positionEmojiPanel();
+  bumpControlsActivity(); // the controls must not fade away under an open panel
 }
 
 function showFloatingReaction({ emoji, senderName }) {
@@ -2426,6 +2454,7 @@ function leaveParty() {
 
   partyView.hidden = true;
   lobbyView.hidden = false;
+  setEmojiOpen(false);
   setCinema(false);
   clearSubtitles();
   resetViewerRecovery();
@@ -2807,6 +2836,7 @@ function decorateControls() {
   setPlayIcon('play');
   setIcon(back10Btn, 'back10', 'Back 10 seconds', { title: 'Back 10s (← or J)' });
   setIcon(fwd10Btn, 'fwd10', 'Forward 10 seconds', { title: 'Forward 10s (→ or L)' });
+  setIcon(emojiBtn, 'smile', 'Reactions', { title: 'Send a reaction (E)' });
   setIcon(chatToggleBtn, 'chat', 'Chat', { title: 'Show / hide chat (C)' });
   setIcon(ccBtn, 'captions', 'Subtitles', { title: 'Subtitles (S)' });
   setIcon(cinemaBtn, 'cinema', 'Cinema', { title: 'Cinema mode: hide everything but the picture (T)' });
@@ -3088,6 +3118,17 @@ micDeviceSelect.addEventListener('change', () => {
 });
 
 chatToggleBtn.addEventListener('click', () => setChatOpen(!state.chatOpen));
+
+// Reaction picker: opens from the smiley, closes on outside tap, Escape, or after picking (phones)
+emojiBtn.addEventListener('click', () => setEmojiOpen(!state.emojiOpen));
+document.addEventListener('pointerdown', (e) => {
+  if (!state.emojiOpen) return;
+  if (emojiPanel.contains(e.target) || emojiBtn.contains(e.target)) return;
+  setEmojiOpen(false);
+});
+window.addEventListener('resize', () => {
+  if (state.emojiOpen) positionEmojiPanel();
+});
 closeChatBtn.addEventListener('click', () => setChatOpen(false));
 
 // Fullscreen + Auto-Hide Idle Controls
@@ -3163,6 +3204,10 @@ function toggleFullscreen() {
 fullscreenBtn.addEventListener('click', toggleFullscreen);
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  if (state.emojiOpen) {
+    setEmojiOpen(false);
+    return;
+  }
   if (playerStage.classList.contains('pseudo-fs')) exitFullscreen();
   else if (state.cinema) setCinema(false);
 });
@@ -3173,7 +3218,7 @@ function bumpControlsActivity() {
   const isFs = isFullscreenActive();
   if (isFs || state.streamActive) {
     state.idleTimer = setTimeout(() => {
-      if (document.activeElement !== chatInput && state.streamActive) {
+      if (document.activeElement !== chatInput && state.streamActive && !state.emojiOpen) {
         playerStage.classList.add('controls-idle');
       }
     }, 3500);
@@ -3222,6 +3267,8 @@ document.addEventListener('keydown', (e) => {
     if (!e.repeat) pttStart();
   } else if (key === 'c') {
     setChatOpen(!state.chatOpen);
+  } else if (key === 'e') {
+    setEmojiOpen(!state.emojiOpen);
   } else if (key === 'f') {
     toggleFullscreen();
   } else if (key === 's') {
@@ -3286,7 +3333,7 @@ if (!navigator.mediaDevices?.getDisplayMedia) {
   shareTabBtn.hidden = true;
 }
 
-buildReactionBar();
+buildEmojiPanel();
 
 decorateControls();
 

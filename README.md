@@ -25,7 +25,7 @@ Deploying `public/` as a **static site** (Vercel / GitHub Pages) also works with
   Share the invite link; friends open it, type a name and tap **Join**.
 - Whoever owns the movie file taps **Take Host**, then **Stream Video File** or **Share Screen / Tab**.
 - Shortcuts: `Space`/`K` play-pause, `←`/`J` and `→`/`L` seek 10s, `M` mic, hold `V` to talk,
-  `C` chat, `F` fullscreen, `S` subtitles, `T` cinema mode (`Esc` leaves it).
+`C` chat, `E` reactions, `F` fullscreen, `S` subtitles, `T` cinema mode (`Esc` leaves it).
 - **Subtitles**: the host taps **Subtitles** and picks an `.srt` or `.vtt` file (UTF-8 or Windows-1252).
   Viewers get only the current line as plain text and can switch it off with **CC**. The `-` / `+`
   buttons shift the timing by 0.5 s if the file is out of sync.

@@ -246,6 +246,12 @@ test('reactions reach other participants and the sender, and invalid emoji are i
   }
 });
 
+test('the reaction palette is a set of unique, single emoji', () => {
+  assert.equal(REACTION_EMOJIS.length, 12);
+  assert.equal(new Set(REACTION_EMOJIS).size, REACTION_EMOJIS.length);
+  assert.ok(REACTION_EMOJIS.every((e) => typeof e === 'string' && e.length > 0 && e.length <= 8));
+});
+
 test('a ghost peer that stops heart-beating is dropped and host passes to a live peer', async () => {
   const fakeMqtt = createFakeMqttApi();
 

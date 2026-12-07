@@ -1206,22 +1206,6 @@ input[type="text"]:focus {
   100% { opacity: 0; transform: translateY(-260px) translateX(var(--drift, 0px)) scale(1); }
 }
 
-.reaction-bar {
-  position: absolute;
-  right: 12px;
-  bottom: 118px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  border-radius: 999px;
-  background: rgba(10, 13, 22, 0.66);
-  border: 1px solid var(--border);
-  backdrop-filter: blur(10px);
-  z-index: 7;
-  transition: opacity 0.24s ease;
-}
-
 .reaction-btn {
   width: 38px;
   height: 38px;
@@ -1243,11 +1227,6 @@ input[type="text"]:focus {
   transform: scale(0.9);
 }
 
-.player-stage.controls-idle .reaction-bar {
-  opacity: 0;
-  pointer-events: none;
-}
-
 /* Mobile: use dynamic viewport height so the browser URL bar never hides the controls */
 @supports (height: 100dvh) {
   .party-view {
@@ -1256,20 +1235,6 @@ input[type="text"]:focus {
 }
 
 @media (max-width: 900px) {
-  /* Reactions go along the TOP of the video on phones so they never cover the
-     centered status card or the bottom controls. */
-  .reaction-bar {
-    flex-direction: row;
-    top: 10px;
-    bottom: auto;
-    right: 50%;
-    transform: translateX(50%);
-  }
-  .reaction-btn {
-    width: 34px;
-    height: 34px;
-    font-size: 1.1rem;
-  }
   .btn {
     min-height: 38px;
   }
@@ -2014,7 +1979,6 @@ body::after {
 .chat-panel,
 .overlay-card,
 .toast,
-.reaction-bar,
 .room-pill,
 .participant-chip,
 .warning-banner {
@@ -2748,5 +2712,187 @@ body.is-streaming .participant-chip.speaking .avatar-circle {
   }
   .mic-meter {
     width: 20px;
+  }
+}
+
+/* ==================== Emoji reactions panel (opens from the smiley button, like Google Meet) ==================== */
+.emoji-panel {
+  position: absolute;
+  left: 0; /* set by JS so the panel sits above the smiley and never leaves the screen */
+  bottom: calc(100% + 8px);
+  z-index: 9;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 999px;
+  background: rgba(10, 20, 40, 0.92);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 40px rgba(2, 8, 24, 0.6);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+  transform-origin: bottom center;
+  animation: emojiPanelIn 0.16s ease-out;
+}
+
+@keyframes emojiPanelIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.92); }
+  to { opacity: 1; transform: none; }
+}
+
+.controls-bar.emoji-open {
+  z-index: 9;
+}
+
+#emojiBtn.is-open {
+  background: rgba(var(--accent-rgb), 0.32);
+  border-color: var(--c-sky);
+  color: #fff;
+}
+
+@media (max-width: 900px) {
+  /* The bar sits under the picture on phones: make it the anchor for the panel above it */
+  .controls-bar {
+    position: relative;
+  }
+  .emoji-panel {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    width: min(312px, calc(100vw - 16px));
+    border-radius: 22px;
+    gap: 2px;
+  }
+  .emoji-panel .reaction-btn {
+    width: 100%;
+    height: 44px;
+    font-size: 1.35rem;
+  }
+  /* The reaction strip no longer sits at the top of the picture, so the status card can use the room */
+  .stage-overlay {
+    padding: 12px;
+  }
+  /* Row 2 has the room for the extra button; row 1 stays exactly as wide as it was */
+  #emojiBtn { order: 11; }
+}
+
+/* ---- phone turned sideways ---- */
+@media (max-width: 950px) and (orientation: landscape) and (max-height: 520px) {
+  /* The earlier phone rule made this relative: floating over the picture is the whole point here */
+  .controls-bar {
+    position: absolute;
+  }
+  .stage-overlay {
+    padding: 8px 12px;
+  }
+
+  /* Host bar: ONE short row (it was three stacked rows that ate the whole picture) */
+  .host-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 3px 10px;
+    scrollbar-width: none;
+  }
+  .host-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .host-bar-left {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  .host-bar .btn,
+  .host-bar .quality-label {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    min-height: 32px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+  .host-bar .quality-label {
+    gap: 8px;
+  }
+  .quality-select {
+    flex: 0 0 auto;
+  }
+
+  /* Header and controls a touch tighter so the picture keeps as much height as possible */
+  .top-bar {
+    padding-top: 3px;
+    padding-bottom: 3px;
+  }
+  .controls-bar {
+    padding-top: 8px;
+    padding-bottom: 4px;
+    gap: 0;
+  }
+  .seek-slider {
+    height: 22px;
+  }
+  .ctrl-btn.icon-only {
+    height: 34px;
+  }
+
+  /* Reactions: a single row above the controls */
+  .emoji-panel {
+    display: flex;
+    width: auto;
+    border-radius: 999px;
+  }
+  .emoji-panel .reaction-btn {
+    width: 34px;
+    height: 34px;
+    font-size: 1.15rem;
+  }
+}
+
+/* ==================== Mobile pass 3: host bar height, narrow-phone row fit, landscape card ==================== */
+@media (max-width: 900px) {
+  /* Stream Video File + Subtitles share a row; Quality takes the full-width row under them */
+  .host-bar .quality-label {
+    order: 5;
+  }
+  .host-bar-left > .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 400px) {
+  /* Six small items must fit on the second controls row of a 360px phone */
+  .ctrl-btn.icon-only {
+    width: 34px;
+  }
+  .audio-controls > .slider-group {
+    flex: 1 1 76px;
+    gap: 4px;
+    padding: 3px 5px;
+  }
+  .slider-group input[type="range"] {
+    min-width: 30px;
+  }
+  .ctrl-btn.ctrl-inline.icon-only {
+    width: 30px;
+  }
+  #movieMuteBtn {
+    min-width: 30px;
+  }
+}
+
+@media (max-width: 950px) and (orientation: landscape) and (max-height: 520px) {
+  /* The controls float over the bottom of the picture: keep the status card above them */
+  .stage-overlay {
+    padding: 6px 12px 124px;
+  }
+  .overlay-card {
+    padding: 8px 12px;
+  }
+  .overlay-card h2 {
+    font-size: 0.95rem;
+    margin-bottom: 4px;
+  }
+  .overlay-card p {
+    font-size: 0.72rem;
+    line-height: 1.3;
   }
 }
