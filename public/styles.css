@@ -2498,3 +2498,203 @@ body.is-streaming .participant-chip.speaking .avatar-circle {
     transition: none;
   }
 }
+
+/* ==================== Mobile pass: give the picture the screen ==================== */
+@media (max-width: 900px) {
+  /* ---- header: one tidy line, participants scroll underneath ---- */
+  .room-label {
+    display: none;
+  }
+  .connection-badge.is-online {
+    font-size: 0; /* just the green dot; the words only matter when something is wrong */
+    gap: 0;
+    padding: 6px;
+  }
+  #leaveBtn,
+  #claimHostBtn,
+  #copyInviteBtn {
+    min-height: 36px;
+    min-width: 36px;
+  }
+
+  /* ---- host bar: one swipeable row instead of a 3-line wall of buttons ---- */
+  .host-bar {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    padding: 6px 10px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .host-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .host-bar-left {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+  }
+  .host-bar-right {
+    display: none;
+  }
+  .host-bar .btn,
+  .host-bar .quality-label {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    min-height: 36px;
+  }
+  .quality-select {
+    max-width: none;
+  }
+
+  /* ---- controls: two compact rows ----
+     row 1: play / -10 / +10 ...... mic, CC, chat, fullscreen
+     row 2: movie volume, voice volume, auto-duck, fit, cinema */
+  .controls-bar {
+    padding: 6px max(10px, env(safe-area-inset-left)) 8px max(10px, env(safe-area-inset-right));
+    gap: 2px;
+  }
+  .timeline-row {
+    gap: 8px;
+    margin-left: 0;
+  }
+  .seek-slider {
+    height: 28px; /* a 4px bar is impossible to hit with a thumb */
+    margin: 0;
+  }
+  .controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 6px;
+  }
+  .controls-row > .controls-group:first-child {
+    order: 1;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    margin-right: auto;
+  }
+  .audio-controls {
+    display: contents; /* its buttons become direct items of the row so they can be re-ordered */
+  }
+  .audio-controls > .mic-group { order: 2; }
+  #ccBtn { order: 3; }
+  #chatToggleBtn { order: 4; }
+  #fullscreenBtn { order: 5; }
+  .controls-row::after {
+    content: "";
+    order: 6;
+    flex: 0 0 100%;
+    height: 0;
+  }
+  .audio-controls > .slider-group {
+    order: 7;
+    flex: 1 1 96px;
+    min-width: 0;
+  }
+  #autoDuckBtn { order: 8; }
+  #fitModeBtn { order: 9; }
+  #cinemaBtn { order: 10; }
+
+  .slider-group input[type="range"] {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 40px;
+    height: 28px;
+  }
+  .ctrl-btn.ctrl-inline.icon-only {
+    width: 34px;
+    height: 34px;
+  }
+  .mic-group {
+    gap: 4px;
+  }
+}
+
+@media (max-width: 400px) {
+  .ctrl-btn.icon-only {
+    width: 36px;
+    height: 38px;
+  }
+  .mic-meter {
+    width: 22px;
+  }
+  .controls-row,
+  .controls-row > .controls-group:first-child {
+    gap: 4px;
+  }
+}
+
+/* ---- phone turned sideways: the picture fills the screen, controls float over it and auto-hide ---- */
+@media (max-width: 950px) and (orientation: landscape) and (max-height: 520px) {
+  .top-bar {
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  .top-left {
+    flex: 0 0 auto;
+  }
+  .top-center {
+    order: 2;
+    flex: 1 1 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  .top-right {
+    order: 3;
+  }
+  .logo-text {
+    display: none;
+  }
+  .host-bar {
+    padding: 4px 10px;
+  }
+  .video-viewport {
+    display: block;
+    position: relative;
+    min-height: 0;
+  }
+  .video-frame {
+    position: absolute;
+    inset: 0;
+  }
+  .controls-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    border-top: 0;
+    background: linear-gradient(to top, rgba(10, 28, 61, 0.94) 0%, rgba(16, 28, 41, 0.72) 70%, transparent 100%);
+    padding-top: 14px;
+  }
+  .player-stage:not(.is-fs).controls-idle .controls-bar {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(6px);
+  }
+  .subtitle-layer,
+  .player-stage.controls-idle .subtitle-layer {
+    bottom: 96px;
+  }
+  .player-stage.controls-idle .subtitle-layer {
+    bottom: 16px;
+  }
+}
+
+/* Toasts float over the page: an earlier "position: relative" for #toastContainer was putting them
+   in the page flow, so every toast made the whole page scroll and pushed the header off-screen */
+#toastContainer {
+  position: fixed;
+}
+
+@media (max-width: 900px) {
+  #movieMuteBtn {
+    min-width: 34px;
+    flex: 0 0 auto;
+  }
+  .quality-select {
+    min-height: 28px;
+  }
+}
