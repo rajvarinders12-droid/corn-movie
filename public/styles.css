@@ -2698,3 +2698,55 @@ body.is-streaming .participant-chip.speaking .avatar-circle {
     min-height: 28px;
   }
 }
+
+/* ==================== Mobile pass 2 (from a real phone screenshot) ==================== */
+@media (max-width: 900px) {
+  /* Host bar wraps instead of scrolling sideways, so nothing (Quality!) is cut off */
+  .host-bar {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  .host-bar-left {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
+  .host-bar .quality-label {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
+  .quality-select {
+    flex: 1 1 auto;
+    text-align: right;
+  }
+}
+
+/* Narrow phones: the share/invite button is a round icon that sits INSIDE the room pill,
+   instead of a square box poking out of its edge */
+@media (max-width: 480px) {
+  .room-pill {
+    padding: 2px 3px 2px 12px;
+  }
+  .room-pill #copyInviteBtn {
+    width: 34px;
+    height: 34px;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border-radius: 50%;
+    flex: 0 0 auto;
+  }
+  .room-pill #copyInviteBtn .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  /* Keep the mic picker but make it compact, so Fullscreen stays on the first row */
+  .mic-device-select {
+    max-width: 68px;
+    padding-left: 4px;
+    padding-right: 2px;
+  }
+  .mic-meter {
+    width: 20px;
+  }
+}
