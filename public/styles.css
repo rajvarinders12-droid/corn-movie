@@ -2217,12 +2217,26 @@ input[type="checkbox"] {
   color: var(--muted);
 }
 
-/* The aurora is decorative: hold still for people who ask, and keep phones cool */
+/* The aurora is decorative: hold still for people who ask, and pause during active host streaming */
 @media (prefers-reduced-motion: reduce) {
   body::before,
   body::after {
     animation: none;
   }
+}
+
+body.is-streaming::before,
+body.is-streaming::after {
+  animation: none;
+  opacity: 0.45;
+}
+
+body.is-streaming .top-bar,
+body.is-streaming .host-bar,
+body.is-streaming .chat-panel {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: rgba(16, 28, 41, 0.92);
 }
 
 @media (max-width: 900px) {
