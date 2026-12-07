@@ -76,6 +76,58 @@ export function inspectMovieFileRisk(fileName = '') {
 }
 
 /**
+ * Order WebRTC video codecs for movie streaming. Chrome offers VP8 first, but VP8 is a software
+ * encoder that cannot keep up with 1080p30 (bandwidth estimate collapses, viewer sees black or a
+ * slideshow). H.264 is hardware-accelerated on Macs/phones and plays everywhere, so it goes first.
+ * Retransmission/FEC helper codecs stay at the end; nothing is removed, so negotiation still falls
+ * back to whatever the viewer supports.
+ */
+export function sortVideoCodecsForStreaming(codecs) {
+  const rank = (c) => {
+    const mime = String(c?.mimeType || '').toLowerCase();
+    const fmtp = String(c?.sdpFmtpLine || '').toLowerCase();
+    if (mime === 'video/h264') return fmtp.includes('packetization-mode=1') ? 0 : 1;
+    if (mime === 'video/vp9') return 2;
+    if (mime === 'video/vp8') return 3;
+    if (mime === 'video/av1' || mime === 'video/h265') return 4;
+    if (mime === 'video/rtx' || mime === 'video/red' || mime === 'video/ulpfec' || mime === 'video/flexfec-03') return 8;
+    return 5;
+  };
+  return (codecs || [])
+    .map((codec, index) => ({ codec, index }))
+    .sort((a, b) => rank(a.codec) - rank(b.codec) || a.index - b.index)
+    .map((entry) => entry.codec);
+}
+
+/** Apply the streaming codec order to a video transceiver. Safe no-op where unsupported. */
+export function preferStreamingCodecs(transceiver, RtpReceiverCtor = globalThis.RTCRtpReceiver) {
+  try {
+    const caps = RtpReceiverCtor?.getCapabilities?.('video');
+    if (!transceiver?.setCodecPreferences || !caps?.codecs?.length) return false;
+    transceiver.setCodecPreferences(sortVideoCodecsForStreaming(caps.codecs));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Judge one viewer's outgoing video from two getStats() samples (outbound-rtp fields) taken
+ * `seconds` apart while the movie is playing. Pure so it can be unit tested.
+ *  - 'stalled': the encoder produced (almost) no frames: the viewer is looking at black/frozen video
+ *  - 'starved': frames flow but the network allows very little (blurry / slideshow)
+ *  - 'ok'
+ */
+export function assessStreamHealth(prev, cur, seconds, { playing = true } = {}) {
+  if (!playing || !prev || !cur || !(seconds > 0)) return { status: 'ok', fps: 0, kbps: 0 };
+  const fps = Math.max(0, (cur.framesEncoded - prev.framesEncoded) / seconds);
+  const kbps = Math.max(0, ((cur.bytesSent - prev.bytesSent) * 8) / seconds / 1000);
+  if (fps < 0.5) return { status: 'stalled', fps, kbps };
+  if (cur.qualityLimitationReason === 'bandwidth' && kbps < 400) return { status: 'starved', fps, kbps };
+  return { status: 'ok', fps, kbps };
+}
+
+/**
  * Capture a video stream at a capped frame rate so bursts don't overwhelm WebRTC.
  */
 export function captureVideoSafely(videoEl, fps = DEFAULT_CAPTURE_FPS) {

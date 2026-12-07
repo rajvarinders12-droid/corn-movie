@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  assessStreamHealth,
+  preferStreamingCodecs,
+  sortVideoCodecsForStreaming,
   buildFfmpegFixCommand,
   captureVideoSafely,
   chooseDegradationPreference,
@@ -61,6 +64,51 @@ test('inspectMovieFileRisk detects x265 + DDP mkv and picks appropriate ffmpeg c
   assert.equal(safeMp4.isRiskyContainer, false);
   assert.equal(safeMp4.warningText, '');
   assert.match(buildFfmpegFixCommand('a"b.mkv'), /ab\.mkv/);
+});
+
+test('sortVideoCodecsForStreaming puts H.264 first, keeps every codec, helpers last', () => {
+  const caps = [
+    { mimeType: 'video/VP8' },
+    { mimeType: 'video/rtx' },
+    { mimeType: 'video/H264', sdpFmtpLine: 'packetization-mode=0;profile-level-id=42e01f' },
+    { mimeType: 'video/AV1' },
+    { mimeType: 'video/H264', sdpFmtpLine: 'packetization-mode=1;profile-level-id=42e01f' },
+    { mimeType: 'video/VP9' },
+    { mimeType: 'video/red' },
+  ];
+  const sorted = sortVideoCodecsForStreaming(caps);
+  assert.equal(sorted.length, caps.length);
+  assert.match(sorted[0].sdpFmtpLine, /packetization-mode=1/);
+  assert.equal(sorted[1].mimeType, 'video/H264');
+  assert.deepEqual(sorted.slice(2, 4).map((c) => c.mimeType), ['video/VP9', 'video/VP8']);
+  assert.deepEqual(sorted.slice(-2).map((c) => c.mimeType).sort(), ['video/red', 'video/rtx']);
+  assert.deepEqual(sortVideoCodecsForStreaming(undefined), []);
+});
+
+test('preferStreamingCodecs applies the order and is a safe no-op when unsupported', () => {
+  let applied = null;
+  const transceiver = { setCodecPreferences: (c) => { applied = c; } };
+  const Receiver = { getCapabilities: () => ({ codecs: [{ mimeType: 'video/VP8' }, { mimeType: 'video/H264', sdpFmtpLine: 'packetization-mode=1' }] }) };
+  assert.equal(preferStreamingCodecs(transceiver, Receiver), true);
+  assert.equal(applied[0].mimeType, 'video/H264');
+  assert.equal(preferStreamingCodecs({}, Receiver), false);
+  assert.equal(preferStreamingCodecs(transceiver, undefined), false);
+  assert.equal(preferStreamingCodecs(null, Receiver), false);
+  const throwing = { setCodecPreferences: () => { throw new Error('nope'); } };
+  assert.equal(preferStreamingCodecs(throwing, Receiver), false);
+});
+
+test('assessStreamHealth flags stalled and starved video, ignores paused playback', () => {
+  const a = { framesEncoded: 100, bytesSent: 1_000_000, qualityLimitationReason: 'none' };
+  assert.equal(assessStreamHealth(a, { ...a, framesEncoded: 220, bytesSent: 2_500_000 }, 5).status, 'ok');
+  assert.equal(assessStreamHealth(a, { ...a, framesEncoded: 101, bytesSent: 1_000_500 }, 5).status, 'stalled');
+  const starved = assessStreamHealth(a, { framesEncoded: 150, bytesSent: 1_100_000, qualityLimitationReason: 'bandwidth' }, 5);
+  assert.equal(starved.status, 'starved');
+  assert.ok(starved.kbps < 400);
+  // A paused movie legitimately produces no frames
+  assert.equal(assessStreamHealth(a, { ...a }, 5, { playing: false }).status, 'ok');
+  assert.equal(assessStreamHealth(null, a, 5).status, 'ok');
+  assert.equal(assessStreamHealth(a, a, 0).status, 'ok');
 });
 
 test('captureVideoSafely passes capped fps and falls back if fps arg throws', () => {

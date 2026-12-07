@@ -20,11 +20,13 @@ import { linkify, mentionsName, shouldGroup, typingLabel } from './chat-utils.js
 import { createIcon, setIcon } from './icons.js';
 import { fetchRemoteIceServers, hasRelayServer, mergeIceServers, probeRelay } from './network-utils.js';
 import {
+  assessStreamHealth,
   buildFfmpegFixCommand,
   captureVideoSafely,
   chooseDegradationPreference,
   computeStreamDownscaleFactor,
   inspectMovieFileRisk,
+  preferStreamingCodecs,
 } from './stream-utils.js';
 
 const lobbyView = document.getElementById('lobbyView');
@@ -155,6 +157,7 @@ const state = {
 
   // Volume & UI prefs
   streamMaxBitrate: 8_000_000,
+  healthDownscale: 1, // extra downscale the watchdog applies when the stream stalls
   movieVolume: 1,
   movieMuted: false,
   voiceVolume: 1,
@@ -1489,17 +1492,111 @@ function applyVideoSenderParameters(sender) {
       maxBitrateBps: state.streamMaxBitrate,
     });
     params.encodings[0].maxBitrate = state.streamMaxBitrate;
-    params.encodings[0].scaleResolutionDownBy = computeStreamDownscaleFactor({
-      trackSettings: sender.track?.getSettings?.(),
-      videoWidth: state.sourceMode === 'file' ? movieVideo.videoWidth : 0,
-      videoHeight: state.sourceMode === 'file' ? movieVideo.videoHeight : 0,
-    });
+    params.encodings[0].scaleResolutionDownBy =
+      computeStreamDownscaleFactor({
+        trackSettings: sender.track?.getSettings?.(),
+        videoWidth: state.sourceMode === 'file' ? movieVideo.videoWidth : 0,
+        videoHeight: state.sourceMode === 'file' ? movieVideo.videoHeight : 0,
+      }) * state.healthDownscale;
     params.encodings[0].maxFramerate = 30;
     params.encodings[0].networkPriority = 'high';
     sender.setParameters(params).catch(() => {});
   } catch {
     // Ignore unsupported parameter fields
   }
+}
+
+/* ---- host stream watchdog: a stalled or starved video must fix itself, not leave friends on black ---- */
+
+const HEALTH_INTERVAL_MS = 5000;
+const HEALTH_MAX_DOWNSCALE = 3;
+const HEALTH_RECOVER_CHECKS = 12; // 12 x 5 s of clean playback before easing the downscale back
+let healthGoodChecks = 0;
+let healthTimer = null;
+const healthPrev = new Map(); // peerId -> last outbound-rtp sample
+const healthStrikes = new Map(); // peerId -> consecutive bad checks
+
+async function readVideoOutbound(pc) {
+  const stats = await pc.getStats();
+  let sample = null;
+  stats.forEach((r) => {
+    if (r.type === 'outbound-rtp' && r.kind === 'video') sample = r;
+  });
+  return sample;
+}
+
+async function checkStreamHealth() {
+  if (!isHost() || !state.hostStream || state.streamPeers.size === 0) return;
+  const playing = state.sourceMode === 'tab' || (!movieVideo.paused && !movieVideo.ended && !movieVideo.seeking);
+  let worst = 'ok';
+
+  for (const [peerId, entry] of state.streamPeers) {
+    try {
+      if (entry.pc.connectionState !== 'connected') continue;
+      const cur = await readVideoOutbound(entry.pc);
+      if (!cur) continue;
+      const prev = healthPrev.get(peerId);
+      healthPrev.set(peerId, {
+        framesEncoded: cur.framesEncoded,
+        bytesSent: cur.bytesSent,
+        qualityLimitationReason: cur.qualityLimitationReason,
+      });
+      const verdict = assessStreamHealth(prev, cur, HEALTH_INTERVAL_MS / 1000, { playing });
+      if (verdict.status === 'ok') {
+        healthStrikes.set(peerId, 0);
+      } else {
+        healthStrikes.set(peerId, (healthStrikes.get(peerId) || 0) + 1);
+        worst = verdict.status;
+      }
+    } catch {
+      // stats are best-effort
+    }
+  }
+
+  const struggling = Array.from(healthStrikes.values()).some((n) => n >= 2);
+  if (!struggling) {
+    // A transient hiccup must not cost quality for the rest of the movie: step back up after a calm minute
+    const allOk = Array.from(healthStrikes.values()).every((n) => n === 0);
+    healthGoodChecks = allOk ? healthGoodChecks + 1 : 0;
+    if (state.healthDownscale > 1 && healthGoodChecks >= HEALTH_RECOVER_CHECKS) {
+      healthGoodChecks = 0;
+      state.healthDownscale = Math.max(1, state.healthDownscale - 0.5);
+      applyStreamSenderQuality();
+    }
+    return;
+  }
+  healthGoodChecks = 0;
+  healthStrikes.clear();
+
+  if (state.healthDownscale < HEALTH_MAX_DOWNSCALE) {
+    state.healthDownscale = Math.min(HEALTH_MAX_DOWNSCALE, state.healthDownscale + 0.5);
+    applyStreamSenderQuality();
+    showToast(
+      worst === 'stalled'
+        ? 'Video was freezing for your friends. Lowered the stream size to keep it smooth.'
+        : 'Your upload is struggling. Lowered the stream size so friends keep a steady picture.',
+      'warn',
+      6000
+    );
+  } else {
+    showWarning(
+      'The video still cannot keep up. Pick "Standard (4 Mbps)" in Quality, or convert the movie to 1080p H.264/AAC .mp4 (a 4K file is too heavy for the browser to re-encode live).'
+    );
+  }
+}
+
+function startStreamHealthMonitor() {
+  stopStreamHealthMonitor();
+  healthTimer = setInterval(checkStreamHealth, HEALTH_INTERVAL_MS);
+}
+
+function stopStreamHealthMonitor() {
+  clearInterval(healthTimer);
+  healthTimer = null;
+  healthPrev.clear();
+  healthStrikes.clear();
+  healthGoodChecks = 0;
+  state.healthDownscale = 1;
 }
 
 function applyStreamSenderQuality() {
@@ -1526,6 +1623,8 @@ function attachHostStreamToPeer(peerId) {
     } else {
       const sender = entry.pc.addTrack(track, state.hostStream);
       if (track.kind === 'video') {
+        const transceiver = entry.pc.getTransceivers().find((t) => t.sender === sender);
+        preferStreamingCodecs(transceiver);
         applyVideoSenderParameters(sender);
       }
     }
@@ -1607,6 +1706,7 @@ async function handleWebRtcSignal({ fromId, channel, data }) {
 /* ==================== Host Media Loading & Tab Share ==================== */
 
 function stopHostStream({ notify = true } = {}) {
+  stopStreamHealthMonitor();
   if (state.syncTimer) {
     clearInterval(state.syncTimer);
     state.syncTimer = null;
@@ -1768,6 +1868,7 @@ async function startHostMovieFile(file) {
   setPlayIcon(movieVideo.paused ? 'play' : 'pause');
 
   broadcastHostStreamToAllViewers();
+  startStreamHealthMonitor();
   emitPlaybackSync(true);
 
   state.syncTimer = setInterval(() => {
@@ -1911,6 +2012,7 @@ async function startHostTabShare() {
     updateRoleUI();
 
     broadcastHostStreamToAllViewers();
+    startStreamHealthMonitor();
     state.socket?.emit('stream-status', {
       active: true,
       mediaState: {
