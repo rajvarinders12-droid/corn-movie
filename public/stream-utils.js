@@ -128,6 +128,31 @@ export function assessStreamHealth(prev, cur, seconds, { playing = true } = {}) 
 }
 
 /**
+ * Judge what a VIEWER is receiving from two inbound-rtp samples ({ framesDecoded, bytesReceived })
+ * taken `seconds` apart. `expectFrames` must be false whenever silence is legitimate (host paused the
+ * movie, a static screen share, the viewer's tab is hidden), otherwise a paused movie would look
+ * like a dead connection.
+ *  - 'frozen' / reason 'no-data': nothing is arriving at all
+ *  - 'frozen' / reason 'no-frames': bytes arrive but nothing is being decoded (decoder stuck)
+ */
+export function assessViewerStream(prev, cur, seconds, { expectFrames = true } = {}) {
+  if (!expectFrames || !prev || !cur || !(seconds > 0)) return { status: 'ok', fps: 0, kbps: 0 };
+  const fps = Math.max(0, (cur.framesDecoded - prev.framesDecoded) / seconds);
+  const kbps = Math.max(0, ((cur.bytesReceived - prev.bytesReceived) * 8) / seconds / 1000);
+  if (fps >= 0.3) return { status: 'ok', fps, kbps };
+  return { status: 'frozen', reason: kbps < 8 ? 'no-data' : 'no-frames', fps, kbps };
+}
+
+/**
+ * How long to wait before the next video recovery attempt (0 = first). Doubles each time so a truly
+ * blocked network is not hammered with reconnects, capped at one minute.
+ */
+export function recoveryBackoffMs(attempt = 0) {
+  const n = Math.max(0, Math.floor(Number(attempt) || 0));
+  return Math.min(60_000, 6_000 * 2 ** n);
+}
+
+/**
  * Capture a video stream at a capped frame rate so bursts don't overwhelm WebRTC.
  */
 export function captureVideoSafely(videoEl, fps = DEFAULT_CAPTURE_FPS) {

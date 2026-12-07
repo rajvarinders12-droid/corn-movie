@@ -16,18 +16,29 @@ import {
   tuneVoiceSdp,
   VOICE_MAX_BITRATE_BPS,
 } from './voice-utils.js';
-import { linkify, mentionsName, shouldGroup, typingLabel } from './chat-utils.js';
+import { avatarHue, linkify, mentionsName, shouldGroup, typingLabel } from './chat-utils.js';
 import { createIcon, setIcon } from './icons.js';
 import { fetchRemoteIceServers, hasRelayServer, mergeIceServers, probeRelay } from './network-utils.js';
 import {
   assessStreamHealth,
+  assessViewerStream,
   buildFfmpegFixCommand,
   captureVideoSafely,
   chooseDegradationPreference,
   computeStreamDownscaleFactor,
   inspectMovieFileRisk,
   preferStreamingCodecs,
+  recoveryBackoffMs,
 } from './stream-utils.js';
+import {
+  activeSubtitleText,
+  decodeSubMessage,
+  decodeSubtitleBuffer,
+  encodeSubMessage,
+  MAX_SUBTITLE_BYTES,
+  parseSubtitles,
+} from './subtitle-utils.js';
+import { addRecentRoom, averageRgb, timeAgoLabel, toAmbientCss } from './ui-utils.js';
 
 const lobbyView = document.getElementById('lobbyView');
 const partyView = document.getElementById('partyView');
@@ -103,6 +114,19 @@ const micDeviceSelect = document.getElementById('micDeviceSelect');
 const micMeterFill = document.getElementById('micMeterFill');
 const typingIndicator = document.getElementById('typingIndicator');
 const chatSoundBtn = document.getElementById('chatSoundBtn');
+const subtitleBtn = document.getElementById('subtitleBtn');
+const subtitleFileInput = document.getElementById('subtitleFileInput');
+const subOffsetGroup = document.getElementById('subOffsetGroup');
+const subOffsetMinusBtn = document.getElementById('subOffsetMinusBtn');
+const subOffsetPlusBtn = document.getElementById('subOffsetPlusBtn');
+const subOffsetLabel = document.getElementById('subOffsetLabel');
+const subtitleRemoveBtn = document.getElementById('subtitleRemoveBtn');
+const subtitleLayer = document.getElementById('subtitleLayer');
+const ccBtn = document.getElementById('ccBtn');
+const cinemaBtn = document.getElementById('cinemaBtn');
+const ambientGlow = document.getElementById('ambientGlow');
+const recentRooms = document.getElementById('recentRooms');
+const recentRoomsList = document.getElementById('recentRoomsList');
 
 const state = {
   socket: null,
@@ -126,6 +150,7 @@ const state = {
   soundLocked: false, // browser refused unmuted autoplay; video plays muted until a tap
   viewerVideoReady: false,
   streamConnectFailed: false,
+  videoRecovering: false, // viewer: the picture froze and we are re-establishing the video link
   relayConfigured: false,
   relayStatus: 'unknown', // 'unknown' | 'ok' | 'none' | 'dead'
 
@@ -166,6 +191,17 @@ const state = {
   unreadCount: 0,
   isSeeking: false,
   idleTimer: null,
+
+  // Subtitles (host holds the cues; viewers only ever receive the text of the current line)
+  subCues: [],
+  subName: '',
+  subOffset: 0, // seconds; positive = show lines later
+  subLastText: '',
+  subVisible: true,
+  subsAvailable: false, // viewer: the host announced a subtitle track
+  subTimer: null,
+
+  cinema: false,
 };
 
 function isHost() {
@@ -258,6 +294,7 @@ function savePrefs() {
         autoDuck: state.autoDuck,
         micDeviceId: state.micDeviceId,
         chatSound: state.chatSound,
+        subs: state.subVisible,
       })
     );
   } catch {
@@ -297,7 +334,9 @@ function updateDocTitle() {
     return;
   }
   const prefix = hiddenUnread > 0 ? `(${hiddenUnread}) ` : '';
-  document.title = `${prefix}Room ${state.roomId} - DDfans`;
+  // A hidden tab can freeze a file stream for friends: make the tab strip say so
+  const keepOpen = document.hidden && isHost() && state.streamActive && state.sourceMode === 'file' ? 'Keep tab visible - ' : '';
+  document.title = `${prefix}${keepOpen}Room ${state.roomId} - DDfans`;
 }
 
 function applyConnectionState(kind) {
@@ -551,17 +590,24 @@ function warnAboutRelay(reason) {
 
 /* ==================== UI Rendering ==================== */
 
+const seenChipIds = new Set(); // so only brand-new people play the pop-in animation
+
 function renderParticipants() {
   participantsBar.innerHTML = '';
   const list = Array.from(state.participants.values());
 
   list.forEach((p) => {
     const chip = document.createElement('div');
-    chip.className = `participant-chip${p.speaking ? ' speaking' : ''}`;
+    const isNew = !seenChipIds.has(p.id);
+    seenChipIds.add(p.id);
+    chip.className = `participant-chip${p.speaking ? ' speaking' : ''}${isNew ? ' chip-new' : ''}`;
 
     const avatar = document.createElement('span');
     avatar.className = 'avatar-circle';
     avatar.textContent = (p.name || '?').trim().charAt(0).toUpperCase();
+    // Everyone keeps the same colour on every screen, no setup needed
+    const hue = avatarHue(p.name);
+    avatar.style.background = `linear-gradient(135deg, hsl(${hue} 72% 55%), hsl(${(hue + 50) % 360} 62% 34%))`;
     chip.appendChild(avatar);
 
     const dot = document.createElement('span');
@@ -575,7 +621,7 @@ function renderParticipants() {
     if (p.id === state.hostId) {
       const hostTag = document.createElement('span');
       hostTag.className = 'host-tag';
-      hostTag.textContent = 'Host';
+      hostTag.append(createIcon('crown'), 'Host');
       chip.appendChild(hostTag);
     } else if (isHost() && state.socket?.mode === 'socketio') {
       const passBtn = document.createElement('button');
@@ -617,6 +663,7 @@ function updateRoleUI() {
       "The host hasn't started the movie yet. If you have the movie file, click \"Take Host\" at the top.";
   }
 
+  updateSubtitleUI();
   updateWaitingVisibility();
 }
 
@@ -635,10 +682,16 @@ function updateWaitingVisibility() {
   waitingOverlay.classList.toggle('is-connecting', connecting);
   let spinner = waitingOverlay.querySelector('.overlay-spinner');
   if (connecting) {
-    waitingTitle.textContent = state.streamConnectFailed ? "Couldn't connect the video" : 'Connecting to the stream...';
+    waitingTitle.textContent = state.streamConnectFailed
+      ? "Couldn't connect the video"
+      : state.videoRecovering
+        ? 'Reconnecting the video...'
+        : 'Connecting to the stream...';
     waitingSubtitle.textContent = state.streamConnectFailed
       ? 'Voice and chat can still work.'
-      : 'The host is streaming. Hang tight while your video connects.';
+      : state.videoRecovering
+        ? 'The picture froze, so we are re-establishing the link with the host. Sound and chat keep working.'
+        : 'The host is streaming. Hang tight while your video connects.';
     waitingHelp.hidden = !state.streamConnectFailed;
     if (state.streamConnectFailed) waitingHelp.textContent = relayAdvice();
     if (state.streamConnectFailed) spinner?.remove();
@@ -691,6 +744,7 @@ function buildChatBubble(msg, { isSelf, grouped, mention }) {
     const sender = document.createElement('span');
     sender.className = 'chat-sender';
     sender.textContent = isSelf ? `${msg.senderName} (You)` : msg.senderName;
+    sender.style.color = `hsl(${avatarHue(msg.senderName)} 85% 78%)`;
     const time = document.createElement('span');
     time.textContent = formatChatTime(msg.timestamp);
     meta.append(sender, time);
@@ -1371,6 +1425,17 @@ function getOrCreateStreamPeer(peerId) {
   };
   state.streamPeers.set(peerId, entry);
 
+  // Subtitle lines travel host -> viewers over a tiny data channel (text only, no files)
+  if (isHost()) {
+    entry.subsChannel = pc.createDataChannel('subs');
+    entry.subsChannel.onopen = () => sendSubSnapshot(entry);
+  } else {
+    pc.ondatachannel = ({ channel }) => {
+      if (channel.label !== 'subs') return;
+      channel.onmessage = (ev) => handleSubMessage(decodeSubMessage(ev.data));
+    };
+  }
+
   pc.onnegotiationneeded = async () => {
     try {
       entry.makingOffer = true;
@@ -1437,13 +1502,17 @@ function handleStreamIceState(peerId, entry) {
   if (st === 'connected' || st === 'completed') return;
   if (st === 'failed') {
     reportStreamFailure(peerId);
+    if (!isHost() && peerId === state.hostId) recoverViewerStream('ice-failed');
     return;
   }
   if (st === 'new' || st === 'checking' || st === 'disconnected') {
     entry.iceTimer = setTimeout(() => {
       const now = entry.pc.iceConnectionState;
-      if (now !== 'connected' && now !== 'completed') reportStreamFailure(peerId);
-    }, 12000);
+      if (now === 'connected' || now === 'completed') return;
+      reportStreamFailure(peerId);
+      // A link that was working and then dropped for good: rebuild it instead of staying frozen
+      if (!isHost() && peerId === state.hostId && state.viewerVideoReady) recoverViewerStream('ice-dropped');
+    }, st === 'disconnected' ? 6000 : 12000);
   }
 }
 
@@ -1513,6 +1582,7 @@ const HEALTH_MAX_DOWNSCALE = 3;
 const HEALTH_RECOVER_CHECKS = 12; // 12 x 5 s of clean playback before easing the downscale back
 let healthGoodChecks = 0;
 let healthTimer = null;
+let lastHiddenAt = 0;
 const healthPrev = new Map(); // peerId -> last outbound-rtp sample
 const healthStrikes = new Map(); // peerId -> consecutive bad checks
 
@@ -1527,7 +1597,10 @@ async function readVideoOutbound(pc) {
 
 async function checkStreamHealth() {
   if (!isHost() || !state.hostStream || state.streamPeers.size === 0) return;
-  const playing = state.sourceMode === 'tab' || (!movieVideo.paused && !movieVideo.ended && !movieVideo.seeking);
+  // A hidden tab is throttled by the browser; that is not the network's fault, so never downscale for it
+  const recentlyHidden = document.hidden || Date.now() - lastHiddenAt < HEALTH_INTERVAL_MS * 1.5;
+  const playing =
+    !recentlyHidden && (state.sourceMode === 'tab' || (!movieVideo.paused && !movieVideo.ended && !movieVideo.seeking));
   let worst = 'ok';
 
   for (const [peerId, entry] of state.streamPeers) {
@@ -1642,8 +1715,12 @@ function broadcastHostStreamToAllViewers() {
 function closeStreamPeer(peerId) {
   const entry = state.streamPeers.get(peerId);
   if (!entry) return;
+  clearTimeout(entry.iceTimer);
+  try { entry.subsChannel?.close(); } catch {}
   entry.pc.close();
   state.streamPeers.delete(peerId);
+  healthPrev.delete(peerId);
+  healthStrikes.delete(peerId);
 }
 
 function closeAllStreamPeers() {
@@ -1654,6 +1731,18 @@ function closeAllStreamPeers() {
 
 async function handleWebRtcSignal({ fromId, channel, data }) {
   if (!data) return;
+
+  // A viewer whose picture froze asks for a fresh video link: rebuild this viewer's peer from scratch
+  if (channel === 'stream' && data.resync) {
+    if (isHost() && state.hostStream && state.participants.has(fromId)) {
+      closeStreamPeer(fromId);
+      attachHostStreamToPeer(fromId);
+    }
+    return;
+  }
+  // The host only ever starts stream links itself; a stray signal must not conjure an empty peer
+  if (channel === 'stream' && isHost() && !state.streamPeers.has(fromId)) return;
+
   const isVoice = channel === 'voice';
   const entry = isVoice ? getOrCreateVoicePeer(fromId) : getOrCreateStreamPeer(fromId);
   const { pc } = entry;
@@ -1706,6 +1795,7 @@ async function handleWebRtcSignal({ fromId, channel, data }) {
 /* ==================== Host Media Loading & Tab Share ==================== */
 
 function stopHostStream({ notify = true } = {}) {
+  clearSubtitles({ announce: true });
   stopStreamHealthMonitor();
   if (state.syncTimer) {
     clearInterval(state.syncTimer);
@@ -2127,6 +2217,8 @@ async function joinParty(e) {
         }
 
         savePrefs();
+        rememberRoom(res.roomId);
+        resetViewerRecovery();
         applyConnectionState('online');
         acquireWakeLock();
         checkRelayInBackground();
@@ -2217,6 +2309,8 @@ async function joinParty(e) {
       stopHostStream({ notify: false });
     } else {
       closeAllStreamPeers();
+      resetViewerRecovery();
+      clearSubtitles();
       state.viewerRemoteStream = null;
       movieVideo.srcObject = null;
     }
@@ -2253,6 +2347,8 @@ async function joinParty(e) {
     if (isHost()) return;
     state.streamActive = Boolean(active);
     if (!state.streamActive) {
+      resetViewerRecovery();
+      clearSubtitles();
       state.viewerRemoteStream = null;
       movieVideo.srcObject = null;
       soundUnlockOverlay.hidden = true;
@@ -2330,12 +2426,353 @@ function leaveParty() {
 
   partyView.hidden = true;
   lobbyView.hidden = false;
+  setCinema(false);
+  clearSubtitles();
+  resetViewerRecovery();
+  ambientGlow.classList.remove('is-on');
+  renderRecentRooms();
   releaseWakeLock();
   applyConnectionState(null);
   reactionLayer.innerHTML = '';
   hiddenUnread = 0;
   updateDocTitle();
   exitFullscreen();
+}
+
+/* ==================== Viewer auto-recovery (frozen picture -> rebuild the video link) ==================== */
+
+const VIEWER_CHECK_MS = 3000;
+const VIEWER_STRIKES_TO_RECOVER = 2;
+let viewerPrev = null;
+let viewerStrikes = 0;
+let recoverAttempt = 0;
+let recoverCooldownUntil = 0;
+let recoverResetTimer = null;
+let recoverGuardTimer = null;
+
+async function readVideoInbound(pc) {
+  const stats = await pc.getStats();
+  let sample = null;
+  stats.forEach((r) => {
+    if (r.type === 'inbound-rtp' && r.kind === 'video') sample = r;
+  });
+  return sample;
+}
+
+async function checkViewerStream() {
+  const entry = state.hostId ? state.streamPeers.get(state.hostId) : null;
+  const rms = state.remoteMediaState;
+  // Only judge "no frames" while frames are genuinely expected: a paused movie or a still screen share
+  // legitimately sends (almost) nothing, and a hidden tab is throttled by the browser
+  const expectFrames = Boolean(
+    !isHost() &&
+      entry &&
+      state.streamActive &&
+      state.viewerVideoReady &&
+      !document.hidden &&
+      rms?.sourceMode === 'file' &&
+      !rms.paused &&
+      entry.pc.connectionState === 'connected'
+  );
+  if (!expectFrames) {
+    viewerPrev = null;
+    viewerStrikes = 0;
+    return;
+  }
+
+  let cur;
+  try {
+    cur = await readVideoInbound(entry.pc);
+  } catch {
+    return;
+  }
+  if (!cur) return;
+  const sample = { framesDecoded: cur.framesDecoded || 0, bytesReceived: cur.bytesReceived || 0 };
+  const prev = viewerPrev;
+  viewerPrev = sample;
+
+  const verdict = assessViewerStream(prev, sample, VIEWER_CHECK_MS / 1000, { expectFrames: true });
+  if (verdict.status === 'ok') {
+    viewerStrikes = 0;
+    return;
+  }
+  viewerStrikes += 1;
+  if (viewerStrikes >= VIEWER_STRIKES_TO_RECOVER) recoverViewerStream(verdict.reason || 'frozen');
+}
+
+/** Tear the video link down and ask the host for a fresh one. Backs off so it can never spam the host. */
+function recoverViewerStream(reason) {
+  if (isHost() || !state.hostId || !state.streamActive || !state.socket) return;
+  const now = Date.now();
+  if (now < recoverCooldownUntil) return;
+  recoverCooldownUntil = now + recoveryBackoffMs(recoverAttempt);
+  recoverAttempt += 1;
+  console.warn(`[recovery] video link ${reason}; asking the host for a fresh one (attempt ${recoverAttempt})`);
+
+  viewerPrev = null;
+  viewerStrikes = 0;
+  state.videoRecovering = true;
+  state.viewerVideoReady = false;
+  state.streamConnectFailed = false;
+  closeStreamPeer(state.hostId);
+  state.viewerRemoteStream = null;
+  movieVideo.srcObject = null;
+  updateWaitingVisibility();
+
+  state.socket.emit('webrtc-signal', { targetId: state.hostId, channel: 'stream', data: { resync: true } });
+
+  // If the new link never produces a picture, stop saying "reconnecting" forever
+  clearTimeout(recoverGuardTimer);
+  recoverGuardTimer = setTimeout(() => {
+    if (!state.videoRecovering || state.viewerVideoReady) return;
+    state.videoRecovering = false;
+    state.streamConnectFailed = true;
+    updateWaitingVisibility();
+  }, 20000);
+}
+
+/** The picture is flowing again after a recovery. */
+function noteViewerRecovered() {
+  if (!state.videoRecovering) return;
+  state.videoRecovering = false;
+  clearTimeout(recoverGuardTimer);
+  showToast('Video reconnected.', 'success', 2200);
+  // A calm minute forgives past hiccups, so the next one is handled quickly again
+  clearTimeout(recoverResetTimer);
+  recoverResetTimer = setTimeout(() => {
+    recoverAttempt = 0;
+  }, 60000);
+}
+
+function resetViewerRecovery() {
+  viewerPrev = null;
+  viewerStrikes = 0;
+  recoverAttempt = 0;
+  recoverCooldownUntil = 0;
+  state.videoRecovering = false;
+  clearTimeout(recoverGuardTimer);
+  clearTimeout(recoverResetTimer);
+}
+
+/* ==================== Subtitles (host loads a file, viewers get the current line as text) ==================== */
+
+function formatSubOffset(seconds) {
+  const abs = Math.abs(seconds).toFixed(1);
+  return `${seconds < 0 ? '-' : '+'}${abs}s`;
+}
+
+function renderSubtitle(text) {
+  const show = Boolean(text) && state.subVisible;
+  subtitleLayer.textContent = show ? text : ''; // textContent: the text is untrusted
+  subtitleLayer.hidden = !show;
+}
+
+function updateSubtitleUI() {
+  const host = isHost();
+  const hasTrack = host ? state.subCues.length > 0 : state.subsAvailable;
+  subtitleBtn.disabled = !(host && state.streamActive && state.sourceMode === 'file');
+  subtitleBtn.hidden = !host;
+  subOffsetGroup.hidden = !(host && state.subCues.length > 0);
+  subOffsetLabel.textContent = formatSubOffset(state.subOffset);
+  ccBtn.hidden = !hasTrack;
+  ccBtn.classList.toggle('active', state.subVisible);
+  ccBtn.setAttribute('aria-pressed', String(state.subVisible));
+  ccBtn.title = hasTrack
+    ? `${state.subVisible ? 'Hide' : 'Show'} subtitles${state.subName ? ` (${state.subName})` : ''} (S)`
+    : 'Subtitles (S)';
+  renderSubtitle(state.subLastText);
+}
+
+function broadcastSub(message) {
+  const payload = encodeSubMessage(message);
+  for (const entry of state.streamPeers.values()) {
+    if (entry.subsChannel?.readyState === 'open') {
+      try { entry.subsChannel.send(payload); } catch {}
+    }
+  }
+}
+
+/** A viewer who joins late (or reconnects) gets the track announcement and the current line. */
+function sendSubSnapshot(entry) {
+  if (!isHost() || !state.subCues.length || entry.subsChannel?.readyState !== 'open') return;
+  try {
+    entry.subsChannel.send(encodeSubMessage({ t: 'subs', name: state.subName }));
+    entry.subsChannel.send(encodeSubMessage({ t: 'cue', text: state.subLastText || '' }));
+  } catch {}
+}
+
+function handleSubMessage(msg) {
+  if (!msg || isHost()) return;
+  if (msg.t === 'subs') {
+    state.subsAvailable = Boolean(msg.name);
+    state.subName = msg.name;
+    if (!state.subsAvailable) state.subLastText = '';
+    if (state.subsAvailable) showToast(`Subtitles available: ${msg.name}. Press S to show or hide.`, 'info', 3500);
+  } else if (msg.t === 'cue') {
+    state.subLastText = msg.text;
+  }
+  updateSubtitleUI();
+}
+
+function tickSubtitles(force = false) {
+  if (!isHost() || !state.subCues.length) return;
+  const text = activeSubtitleText(state.subCues, (movieVideo.currentTime || 0) - state.subOffset);
+  if (!force && text === state.subLastText) return;
+  state.subLastText = text;
+  renderSubtitle(text);
+  broadcastSub({ t: 'cue', text });
+}
+
+async function loadSubtitleFile(file) {
+  if (!isHost() || !file) return;
+  if (file.size > MAX_SUBTITLE_BYTES) {
+    showToast('That subtitle file is too big (max 3 MB). Is it really an .srt or .vtt?', 'error', 5000);
+    return;
+  }
+  try {
+    const cues = parseSubtitles(decodeSubtitleBuffer(await file.arrayBuffer()));
+    if (!cues.length) {
+      showToast('No subtitles found in that file. Use an .srt or .vtt file.', 'error', 5000);
+      return;
+    }
+    state.subCues = cues;
+    state.subName = file.name.slice(0, 80);
+    state.subOffset = 0;
+    state.subLastText = '';
+    clearInterval(state.subTimer);
+    state.subTimer = setInterval(tickSubtitles, 250);
+    broadcastSub({ t: 'subs', name: state.subName });
+    tickSubtitles(true);
+    updateSubtitleUI();
+    showToast(`Subtitles loaded (${cues.length} lines). Everyone can toggle them with CC.`, 'success', 3500);
+  } catch {
+    showToast("Couldn't read that subtitle file.", 'error', 4000);
+  }
+}
+
+function clearSubtitles({ announce = false } = {}) {
+  const hadTrack = state.subCues.length > 0;
+  clearInterval(state.subTimer);
+  state.subTimer = null;
+  state.subCues = [];
+  state.subName = '';
+  state.subOffset = 0;
+  state.subLastText = '';
+  state.subsAvailable = false;
+  if (announce && hadTrack) {
+    broadcastSub({ t: 'cue', text: '' });
+    broadcastSub({ t: 'subs', name: '' });
+  }
+  updateSubtitleUI();
+}
+
+function nudgeSubOffset(delta) {
+  if (!isHost() || !state.subCues.length) return;
+  state.subOffset = Math.max(-60, Math.min(60, Math.round((state.subOffset + delta) * 10) / 10));
+  subOffsetLabel.textContent = formatSubOffset(state.subOffset);
+  tickSubtitles(true);
+}
+
+function toggleSubtitles() {
+  const hasTrack = isHost() ? state.subCues.length > 0 : state.subsAvailable;
+  if (!hasTrack) return;
+  state.subVisible = !state.subVisible;
+  savePrefs();
+  updateSubtitleUI();
+}
+
+/* ==================== Cinema mode + ambient glow ==================== */
+
+function setCinema(on) {
+  state.cinema = Boolean(on) && !partyView.hidden;
+  document.body.classList.toggle('cinema', state.cinema);
+  cinemaBtn.classList.toggle('active', state.cinema);
+  cinemaBtn.setAttribute('aria-pressed', String(state.cinema));
+  setIcon(cinemaBtn, 'cinema', state.cinema ? 'Exit Cinema' : 'Cinema', {
+    title: state.cinema ? 'Leave cinema mode (T or Esc)' : 'Cinema mode: hide everything but the picture (T)',
+  });
+  bumpControlsActivity();
+}
+
+const glowCanvas = document.createElement('canvas');
+glowCanvas.width = 32;
+glowCanvas.height = 18;
+const glowCtx = glowCanvas.getContext('2d', { willReadFrequently: true });
+let glowTimer = null;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+/** Sample the picture's left and right edges, and tint the area behind the video with them. */
+function updateAmbientGlow() {
+  // The host's own file playback is already heavy (it is being re-encoded), so skip it there
+  const skip =
+    !glowCtx ||
+    document.hidden ||
+    reducedMotion.matches ||
+    partyView.hidden ||
+    (isHost() && state.sourceMode === 'file') ||
+    !(movieVideo.videoWidth > 0) ||
+    movieVideo.paused;
+  if (skip) return;
+  try {
+    glowCtx.drawImage(movieVideo, 0, 0, glowCanvas.width, glowCanvas.height);
+    const { data } = glowCtx.getImageData(0, 0, glowCanvas.width, glowCanvas.height);
+    const half = glowCanvas.width / 2;
+    ambientGlow.style.setProperty('--glow-left', toAmbientCss(averageRgb(data, glowCanvas.width, 0, half)));
+    ambientGlow.style.setProperty('--glow-right', toAmbientCss(averageRgb(data, glowCanvas.width, half, glowCanvas.width)));
+    ambientGlow.classList.add('is-on');
+  } catch {
+    // A frame that cannot be read just keeps the previous colour
+  }
+}
+
+function startAmbientGlow() {
+  clearInterval(glowTimer);
+  glowTimer = setInterval(updateAmbientGlow, 600);
+}
+
+/* ==================== Lobby: recent parties ==================== */
+
+const RECENT_ROOMS_KEY = 'movieGang.recentRooms.v1';
+
+function loadRecentRooms() {
+  try {
+    return addRecentRoom(JSON.parse(localStorage.getItem(RECENT_ROOMS_KEY)), '');
+  } catch {
+    return [];
+  }
+}
+
+function rememberRoom(roomId) {
+  try {
+    localStorage.setItem(RECENT_ROOMS_KEY, JSON.stringify(addRecentRoom(loadRecentRooms(), roomId)));
+  } catch {
+    // Storage unavailable: the shortcut just won't be remembered
+  }
+}
+
+function renderRecentRooms() {
+  const rooms = loadRecentRooms();
+  recentRooms.hidden = rooms.length === 0;
+  recentRoomsList.replaceChildren(
+    ...rooms.map((r) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'recent-chip';
+      const code = document.createElement('strong');
+      code.textContent = r.id;
+      const ago = document.createElement('span');
+      ago.textContent = timeAgoLabel(r.at);
+      chip.append(code, ago);
+      chip.title = `Rejoin room ${r.id}`;
+      chip.addEventListener('click', () => {
+        roomInput.value = r.id;
+        joiningVia = 'join';
+        if (nameInput.value.trim()) joinForm.requestSubmit();
+        else nameInput.focus();
+      });
+      return chip;
+    })
+  );
 }
 
 /* ==================== Icons on controls ==================== */
@@ -2371,6 +2808,12 @@ function decorateControls() {
   setIcon(back10Btn, 'back10', 'Back 10 seconds', { title: 'Back 10s (← or J)' });
   setIcon(fwd10Btn, 'fwd10', 'Forward 10 seconds', { title: 'Forward 10s (→ or L)' });
   setIcon(chatToggleBtn, 'chat', 'Chat', { title: 'Show / hide chat (C)' });
+  setIcon(ccBtn, 'captions', 'Subtitles', { title: 'Subtitles (S)' });
+  setIcon(cinemaBtn, 'cinema', 'Cinema', { title: 'Cinema mode: hide everything but the picture (T)' });
+  setIcon(subtitleBtn, 'captions', 'Subtitles', { text: 'Subtitles', title: 'Load an .srt or .vtt subtitle file (everyone sees it)' });
+  setIcon(subOffsetMinusBtn, 'minus', 'Show subtitles 0.5 seconds earlier', { title: 'Show subtitles 0.5s earlier' });
+  setIcon(subOffsetPlusBtn, 'plus', 'Show subtitles 0.5 seconds later', { title: 'Show subtitles 0.5s later' });
+  setIcon(subtitleRemoveBtn, 'trash', 'Remove subtitles', { title: 'Remove subtitles' });
   setIcon(fullscreenBtn, 'fullscreen', 'Fullscreen', { title: 'Fullscreen (F)' });
   setIcon(closeChatBtn, 'close', 'Hide chat', { title: 'Hide chat (C)' });
   setIcon(leaveBtn, 'leave', 'Leave party', { text: 'Leave' });
@@ -2462,6 +2905,19 @@ claimHostBtn.addEventListener('click', () => {
 });
 dismissWarningBtn.addEventListener('click', hideWarning);
 
+subtitleBtn.addEventListener('click', () => subtitleFileInput.click());
+subtitleFileInput.addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (file) loadSubtitleFile(file);
+  subtitleFileInput.value = '';
+});
+subOffsetMinusBtn.addEventListener('click', () => nudgeSubOffset(-0.5));
+subOffsetPlusBtn.addEventListener('click', () => nudgeSubOffset(0.5));
+subtitleRemoveBtn.addEventListener('click', () => clearSubtitles({ announce: true }));
+ccBtn.addEventListener('click', toggleSubtitles);
+cinemaBtn.addEventListener('click', () => setCinema(!state.cinema));
+movieVideo.addEventListener('seeked', () => tickSubtitles());
+
 pickFileBtn.addEventListener('click', () => movieFileInput.click());
 movieFileInput.addEventListener('change', (e) => {
   const file = e.target.files?.[0];
@@ -2505,6 +2961,7 @@ function markViewerVideoReadyIfPlaying() {
   if (hasVideoTrack && !(movieVideo.videoWidth > 0)) return;
   state.viewerVideoReady = true;
   state.streamConnectFailed = false;
+  noteViewerRecovered();
   updateWaitingVisibility();
 }
 movieVideo.addEventListener('playing', markViewerVideoReadyIfPlaying);
@@ -2705,7 +3162,9 @@ function toggleFullscreen() {
 
 fullscreenBtn.addEventListener('click', toggleFullscreen);
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && playerStage.classList.contains('pseudo-fs')) exitFullscreen();
+  if (e.key !== 'Escape') return;
+  if (playerStage.classList.contains('pseudo-fs')) exitFullscreen();
+  else if (state.cinema) setCinema(false);
 });
 
 function bumpControlsActivity() {
@@ -2765,6 +3224,10 @@ document.addEventListener('keydown', (e) => {
     setChatOpen(!state.chatOpen);
   } else if (key === 'f') {
     toggleFullscreen();
+  } else if (key === 's') {
+    toggleSubtitles();
+  } else if (key === 't') {
+    setCinema(!state.cinema);
   }
 });
 
@@ -2787,6 +3250,7 @@ roomInput.addEventListener('input', () => {
 });
 
 // Network + tab visibility
+let hiddenSince = 0;
 window.addEventListener('offline', () => {
   if (state.socket) applyConnectionState('offline');
 });
@@ -2794,12 +3258,27 @@ window.addEventListener('online', () => {
   if (state.socket && lastConnKind === 'offline') applyConnectionState('reconnecting');
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) pttEnd();
-  if (!document.hidden) {
+  lastHiddenAt = Date.now();
+  viewerPrev = null; // frame counters are meaningless across a throttled period
+  viewerStrikes = 0;
+
+  if (document.hidden) {
+    pttEnd();
+    hiddenSince = Date.now();
+  } else {
     hiddenUnread = 0;
-    updateDocTitle();
+    // The wake lock is released whenever the page is hidden, so take it again
     if (!partyView.hidden) acquireWakeLock();
+    // Streaming a file re-encodes it inside this tab, and browsers throttle hidden tabs: friends see stutter
+    if (isHost() && state.streamActive && state.sourceMode === 'file' && Date.now() - hiddenSince > 3000) {
+      showToast(
+        'This tab was in the background, which can make the movie stutter for your friends. Keep it in front while streaming a file.',
+        'warn',
+        6000
+      );
+    }
   }
+  updateDocTitle(); // while hidden, the tab title itself tells the host to come back
 });
 
 // Screen capture isn't available on most phones: hide the button instead of failing silently
@@ -2830,7 +3309,12 @@ if (typeof prefs.autoDuck === 'boolean') {
 }
 if (typeof prefs.micDeviceId === 'string') state.micDeviceId = prefs.micDeviceId;
 if (typeof prefs.chatSound === 'boolean') state.chatSound = prefs.chatSound;
+if (typeof prefs.subs === 'boolean') state.subVisible = prefs.subs;
 updateChatSoundBtn();
+updateSubtitleUI();
+renderRecentRooms();
+setInterval(checkViewerStream, VIEWER_CHECK_MS);
+startAmbientGlow();
 autoDuckBtn.setAttribute('aria-pressed', String(state.autoDuck));
 micToggleBtn.setAttribute('aria-pressed', 'false');
 

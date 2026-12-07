@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assessStreamHealth,
+  assessViewerStream,
+  recoveryBackoffMs,
   preferStreamingCodecs,
   sortVideoCodecsForStreaming,
   buildFfmpegFixCommand,
@@ -109,6 +111,32 @@ test('assessStreamHealth flags stalled and starved video, ignores paused playbac
   assert.equal(assessStreamHealth(a, { ...a }, 5, { playing: false }).status, 'ok');
   assert.equal(assessStreamHealth(null, a, 5).status, 'ok');
   assert.equal(assessStreamHealth(a, a, 0).status, 'ok');
+});
+
+test('assessViewerStream detects frozen video but never blames a paused movie', () => {
+  const a = { framesDecoded: 100, bytesReceived: 1_000_000 };
+  assert.equal(assessViewerStream(a, { framesDecoded: 250, bytesReceived: 1_500_000 }, 5).status, 'ok');
+
+  const noData = assessViewerStream(a, { ...a }, 5);
+  assert.deepEqual([noData.status, noData.reason], ['frozen', 'no-data']);
+
+  const stuckDecoder = assessViewerStream(a, { framesDecoded: 100, bytesReceived: 1_500_000 }, 5);
+  assert.deepEqual([stuckDecoder.status, stuckDecoder.reason], ['frozen', 'no-frames']);
+
+  // Paused movie / hidden tab / static share: silence is legitimate
+  assert.equal(assessViewerStream(a, { ...a }, 5, { expectFrames: false }).status, 'ok');
+  assert.equal(assessViewerStream(null, a, 5).status, 'ok');
+  assert.equal(assessViewerStream(a, a, 0).status, 'ok');
+});
+
+test('recoveryBackoffMs doubles per attempt and is capped at one minute', () => {
+  assert.equal(recoveryBackoffMs(0), 6000);
+  assert.equal(recoveryBackoffMs(1), 12000);
+  assert.equal(recoveryBackoffMs(2), 24000);
+  assert.equal(recoveryBackoffMs(10), 60000);
+  assert.equal(recoveryBackoffMs(-3), 6000);
+  assert.equal(recoveryBackoffMs(undefined), 6000);
+  assert.equal(recoveryBackoffMs('x'), 6000);
 });
 
 test('captureVideoSafely passes capped fps and falls back if fps arg throws', () => {

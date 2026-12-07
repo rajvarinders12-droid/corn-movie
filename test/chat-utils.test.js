@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { linkify, shouldGroup, typingLabel, mentionsName, GROUP_WINDOW_MS } from '../public/chat-utils.js';
+import { avatarHue, linkify, shouldGroup, typingLabel, mentionsName, GROUP_WINDOW_MS } from '../public/chat-utils.js';
+
+test('avatarHue is stable, case/space-insensitive, in range and varies between names', () => {
+  assert.equal(avatarHue('Alex'), avatarHue('  alex '));
+  const hues = ['Alex', 'Sam', 'Priya', 'Jordan', 'Mo'].map(avatarHue);
+  for (const h of hues) assert.ok(Number.isInteger(h) && h >= 0 && h < 360);
+  assert.ok(new Set(hues).size >= 4);
+  assert.equal(avatarHue(undefined), avatarHue(''));
+});
 
 const links = (text) => linkify(text).filter((s) => s.type === 'link').map((s) => s.href);
 

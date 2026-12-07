@@ -75,6 +75,17 @@ export function shouldGroup(prev, msg, windowMs = GROUP_WINDOW_MS) {
 }
 
 /** "Alex is typing...", "Alex and Sam are typing...", "3 people are typing..." */
+/**
+ * Stable 0-359 hue for a person's name, so their avatar and chat name keep the same color on every
+ * screen without anyone having to pick one. Case/whitespace-insensitive.
+ */
+export function avatarHue(name) {
+  const key = String(name ?? '').trim().toLowerCase();
+  let hash = 7;
+  for (let i = 0; i < key.length; i += 1) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  return hash % 360;
+}
+
 export function typingLabel(names) {
   const list = (names || []).filter(Boolean);
   if (list.length === 0) return '';

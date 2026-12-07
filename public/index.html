@@ -105,6 +105,11 @@
           </button>
         </div>
 
+        <div id="recentRooms" class="recent-rooms" hidden>
+          <span class="recent-label">Recent parties</span>
+          <div id="recentRoomsList" class="recent-list"></div>
+        </div>
+
         <p id="lobbyError" class="error-text" role="alert" hidden></p>
       </form>
 
@@ -166,6 +171,16 @@
             <option value="14000000">Ultra (14 Mbps)</option>
           </select>
         </label>
+        <input id="subtitleFileInput" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip" hidden />
+        <button type="button" id="subtitleBtn" class="btn btn-secondary btn-sm" title="Load an .srt or .vtt subtitle file (everyone sees it)" disabled>
+          Subtitles
+        </button>
+        <span id="subOffsetGroup" class="sub-offset" hidden>
+          <button type="button" id="subOffsetMinusBtn" class="btn btn-ghost btn-sm" title="Show subtitles 0.5s earlier">-</button>
+          <span id="subOffsetLabel" class="sub-offset-label" title="Subtitle timing">+0.0s</span>
+          <button type="button" id="subOffsetPlusBtn" class="btn btn-ghost btn-sm" title="Show subtitles 0.5s later">+</button>
+          <button type="button" id="subtitleRemoveBtn" class="btn btn-ghost btn-sm" title="Remove subtitles">Remove</button>
+        </span>
         <button type="button" id="stopStreamBtn" class="btn btn-danger btn-sm" hidden>
           Stop Stream
         </button>
@@ -190,7 +205,9 @@
       <section id="playerStage" class="player-stage">
         <div class="video-viewport">
          <div class="video-frame">
+          <div id="ambientGlow" class="ambient-stage-glow" aria-hidden="true"></div>
           <video id="movieVideo" playsinline webkit-playsinline></video>
+          <div id="subtitleLayer" class="subtitle-layer" aria-live="off" hidden></div>
 
           <!-- Waiting / Idle State -->
           <div id="waitingOverlay" class="stage-overlay">
@@ -295,8 +312,16 @@
                   <select id="micDeviceSelect" class="mic-device-select" aria-label="Microphone" hidden></select>
                 </div>
 
+                <button type="button" id="ccBtn" class="ctrl-btn" title="Subtitles (S)" aria-pressed="true" hidden>
+                  CC
+                </button>
+
                 <button type="button" id="fitModeBtn" class="ctrl-btn" title="Toggle Fit / Fill screen">
                   Fit: Full
+                </button>
+
+                <button type="button" id="cinemaBtn" class="ctrl-btn" title="Cinema mode (T)" aria-pressed="false">
+                  Cinema
                 </button>
 
                 <button type="button" id="chatToggleBtn" class="ctrl-btn" title="Toggle Chat (C)">
